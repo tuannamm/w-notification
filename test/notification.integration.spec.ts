@@ -1,6 +1,5 @@
 import 'reflect-metadata';
-import { execFileSync } from 'node:child_process';
-import { createSign, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import {
   createServer as createHttpServer,
@@ -23,11 +22,8 @@ import * as amqp from 'amqplib';
 import type { Collection, Connection } from 'mongoose';
 import { firstValueFrom } from 'rxjs';
 import { getDatabaseConnectionToken } from '@lib-infrastructure/database';
-import {
-  startMongoReplicaSet,
-  withDatabaseName,
-  type MongoReplicaSetHandle,
-} from '@lib-infrastructure/database/testing';
+import { acquireTestInfra, type TestInfraScope } from '@lib-infrastructure/jest-preset/test-infra';
+import { startFakeJwks, type FakeJwks } from '@lib-infrastructure/keycloak/testing';
 import { INBOX_COLLECTION } from '@lib-infrastructure/events';
 import type { Page } from '@lib-infrastructure/pagination';
 import {
@@ -44,13 +40,6 @@ import type {
   NotificationView,
 } from '../src/domain/models/notification';
 import type { CentrifugoRealtimePublisher } from '../src/infrastructure/realtime/centrifugo.publisher';
-
-const docker = (...args: string[]) =>
-  execFileSync('docker', args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 60_000,
-  }).trim();
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -273,46 +262,15 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
   const suffix = randomUUID().slice(0, 8);
   const prefix = process.env.TEST_CONTAINER_PREFIX?.trim() || 'n6fa';
   const tag = `${prefix}-${suffix}`;
-  const networkName = `${tag}-net`;
   const exchange = `events.${tag}`;
   const queue = `w-notification.${tag}`;
   const dlx = `${queue}.dlx`;
   const dlq = `${queue}.dlq`;
   const collectionName = `notifications_${tag}`;
-  const centrifugoApiKey = `api-key-${suffix}`;
-  const issuer = 'http://n2-idp.local/realms/test';
   const audience = 'test-client';
-  const jwksKid = `kid-${suffix}`;
-
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-  });
-  const publicJwk = {
-    ...(publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
-    kid: jwksKid,
-    use: 'sig',
-    alg: 'RS256',
-  };
-
-  function signJwt(sub: string): string {
-    const header = Buffer.from(
-      JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: jwksKid }),
-    ).toString('base64url');
-    const now = Math.floor(Date.now() / 1000);
-    const payload = Buffer.from(
-      JSON.stringify({
-        sub,
-        iss: issuer,
-        aud: audience,
-        iat: now,
-        exp: now + 300,
-      }),
-    ).toString('base64url');
-    const signer = createSign('RSA-SHA256');
-    signer.update(`${header}.${payload}`);
-    const sig = signer.sign(privateKey).toString('base64url');
-    return `${header}.${payload}.${sig}`;
-  }
+  let auth: FakeJwks | undefined;
+  let infra: TestInfraScope | undefined;
+  let channelPrefix = '';
 
   let permissionPages: Array<{
     userIds: string[];
@@ -322,14 +280,9 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
   let permissionCalls = 0;
 
   let tempDir: string | undefined;
-  let mongoHandle: MongoReplicaSetHandle | undefined;
-  let rabbitContainer: string | undefined;
-  let redisContainer: string | undefined;
-  let centrifugoContainer: string | undefined;
   let centrifugoWsUrl = '';
   let amqpConn: amqp.ChannelModel | undefined;
   let amqpChannel: amqp.Channel | undefined;
-  let jwksServer: HttpServer | undefined;
   let registryServer: HttpServer | undefined;
   let authzApp: INestApplication | undefined;
   let notificationApp: INestApplication | undefined;
@@ -358,7 +311,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
   async function openClientFor(userId: string): Promise<CentrifugoTestClient> {
     const client = new CentrifugoTestClient(centrifugoWsUrl);
     openClients.push(client);
-    await client.connect(signJwt(userId));
+    await client.connect(auth!.signToken({ sub: userId }));
     return client;
   }
 
@@ -417,141 +370,26 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
       ]),
     );
 
-    // 1. Start MongoDB replica set
-    mongoHandle = await startMongoReplicaSet({ label: tag });
-    try {
-      docker('rename', mongoHandle.containerId, `${tag}-mongo`);
-    } catch {
-      // Keep generated name if rename fails
-    }
-    const mongoUri = withDatabaseName(
-      mongoHandle.uri,
-      'notification_integration',
-    );
-
-    // 2. Start RabbitMQ
-    rabbitContainer = docker(
-      'run',
-      '--detach',
-      '--rm',
-      '--name',
-      `${tag}-rmq`,
-      '--label',
-      `ao.session=${tag}`,
-      '--publish',
-      '127.0.0.1::5672',
-      'rabbitmq:3.13-management',
-    );
-    const rabbitPort = docker('port', rabbitContainer, '5672/tcp')
-      .split(':')
-      .at(-1);
-    const rabbitUri = `amqp://127.0.0.1:${rabbitPort}`;
-
-    await until(async () => {
-      try {
-        const conn = await amqp.connect(rabbitUri, { timeout: 2000 });
-        await conn.close();
-        return true;
-      } catch {
-        return false;
-      }
-    }, 90_000);
-
+    // The helper shares Mongo/RabbitMQ and owns an isolated JWKS-configured Centrifugo/Redis pair.
+    auth = await startFakeJwks({ host: '0.0.0.0', audience });
+    const dockerJwks = new URL(auth.jwksUrl);
+    dockerJwks.hostname = 'host.docker.internal';
+    infra = await acquireTestInfra({
+      project: 'w-notification', suite: 'notification-integration',
+      services: ['mongo', 'rabbitmq', 'centrifugo'],
+      centrifugo: { jwksUrl: dockerJwks.toString(), issuer: auth.issuer, audience },
+    });
+    // Custom JWKS owns a private Centrifugo/Redis pair; no channel is shared across suites.
+    channelPrefix = '#';
+    const mongoUri = infra.mongo!.uri;
+    const rabbitUri = infra.rabbitmq!.uri;
+    const centrifugoHttpBase = infra.centrifugo!.httpUrl;
+    const centrifugoApiKey = infra.centrifugo!.apiKey;
+    centrifugoWsUrl = infra.centrifugo!.wsUrl;
     amqpConn = await amqp.connect(rabbitUri);
     amqpConn.on('error', () => undefined);
     amqpChannel = await amqpConn.createChannel();
     amqpChannel.on('error', () => undefined);
-
-    // 3. Start local JWKS HTTP server reachable from Docker via host.docker.internal
-    jwksServer = createHttpServer((req, res) => {
-      if (req.url === '/jwks.json') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ keys: [publicJwk] }));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-    await new Promise<void>((resolve) =>
-      jwksServer!.listen(0, '0.0.0.0', resolve),
-    );
-    const jwksPort = (jwksServer.address() as { port: number }).port;
-
-    // 4. Start isolated Redis + Centrifugo v6.10.5 on dedicated bridge network
-    docker('network', 'create', networkName);
-    redisContainer = docker(
-      'run',
-      '--detach',
-      '--rm',
-      '--name',
-      `${tag}-redis`,
-      '--network',
-      networkName,
-      '--label',
-      `ao.session=${tag}`,
-      'redis:7.4-alpine',
-    );
-    await until(() => {
-      try {
-        return docker('exec', `${tag}-redis`, 'redis-cli', 'ping') === 'PONG';
-      } catch {
-        return false;
-      }
-    }, 30_000);
-
-    centrifugoContainer = docker(
-      'run',
-      '--detach',
-      '--rm',
-      '--name',
-      `${tag}-centrifugo`,
-      '--network',
-      networkName,
-      '--add-host=host.docker.internal:host-gateway',
-      '--label',
-      `ao.session=${tag}`,
-      '--publish',
-      '127.0.0.1::8000',
-      '-e',
-      'CENTRIFUGO_ENGINE_TYPE=redis',
-      '-e',
-      `CENTRIFUGO_ENGINE_REDIS_ADDRESS=redis://${tag}-redis:6379`,
-      '-e',
-      `CENTRIFUGO_HTTP_API_KEY=${centrifugoApiKey}`,
-      '-e',
-      `CENTRIFUGO_CLIENT_TOKEN_JWKS_PUBLIC_ENDPOINT=http://host.docker.internal:${jwksPort}/jwks.json`,
-      '-e',
-      `CENTRIFUGO_CLIENT_TOKEN_ISSUER=${issuer}`,
-      '-e',
-      `CENTRIFUGO_CLIENT_TOKEN_AUDIENCE=${audience}`,
-      '-e',
-      'CENTRIFUGO_CLIENT_TOKEN_INSECURE_SKIP_JWKS_ENDPOINT_SAFETY_CHECK=true',
-      '-e',
-      'CENTRIFUGO_CHANNEL_WITHOUT_NAMESPACE_ALLOW_USER_LIMITED_CHANNELS=true',
-      '-e',
-      'CENTRIFUGO_CHANNEL_WITHOUT_NAMESPACE_HISTORY_SIZE=200',
-      '-e',
-      'CENTRIFUGO_CHANNEL_WITHOUT_NAMESPACE_HISTORY_TTL=300s',
-      '-e',
-      'CENTRIFUGO_CHANNEL_WITHOUT_NAMESPACE_FORCE_RECOVERY=true',
-      '-e',
-      'CENTRIFUGO_HEALTH_ENABLED=true',
-      'centrifugo/centrifugo:v6.10.5',
-    );
-    const centrifugoPort = docker('port', centrifugoContainer, '8000/tcp')
-      .split(':')
-      .at(-1);
-    const centrifugoHttpBase = `http://127.0.0.1:${centrifugoPort}`;
-    centrifugoWsUrl = `ws://127.0.0.1:${centrifugoPort}/connection/websocket`;
-
-    await until(async () => {
-      try {
-        const res = await fetch(`${centrifugoHttpBase}/health`);
-        return res.ok;
-      } catch {
-        return false;
-      }
-    }, 30_000);
 
     // 5. Stub permission RPC server + HTTP service discovery server
     @Controller()
@@ -672,7 +510,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     process.env.PERMISSION_LIST_PATTERN = 'authz.users.listByPermission';
     process.env.CENTRIFUGO_API_URL = `${centrifugoHttpBase}/api`;
     process.env.CENTRIFUGO_API_KEY = centrifugoApiKey;
-    process.env.CENTRIFUGO_CHANNEL_PREFIX = '#';
+    process.env.CENTRIFUGO_CHANNEL_PREFIX = channelPrefix;
 
     notificationApp = await NestFactory.create(AppModule.forRoot(), {
       logger: false,
@@ -722,40 +560,19 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
           registryServer!.close(() => resolve()),
         );
       }
-      if (jwksServer) {
-        await new Promise<void>((resolve) =>
-          jwksServer!.close(() => resolve()),
-        );
-      }
-      await Promise.race([
-        (async () => {
-          await amqpChannel?.close().catch(() => undefined);
-          await amqpConn?.close().catch(() => undefined);
-        })(),
-        delay(2000),
-      ]);
-    } finally {
-      if (mongoHandle) {
-        await mongoHandle.stop().catch(() => undefined);
-      }
-      for (const container of [
-        centrifugoContainer,
-        redisContainer,
-        rabbitContainer,
-      ]) {
-        if (container) {
-          try {
-            docker('rm', '--force', container);
-          } catch {
-            // already removed
-          }
-        }
-      }
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        docker('network', 'rm', networkName);
-      } catch {
-        // already removed
-      }
+        await Promise.race([
+          (async () => {
+            await amqpChannel?.close().catch(() => undefined);
+            await amqpConn?.close().catch(() => undefined);
+          })(),
+          new Promise<void>((resolve) => { closeTimer = setTimeout(resolve, 2000); }),
+        ]);
+      } finally { clearTimeout(closeTimer); }
+    } finally {
+      try { await infra?.cleanup(); }
+      finally { await auth?.close(); }
       if (tempDir) {
         rmSync(tempDir, { recursive: true, force: true });
       }
@@ -833,12 +650,12 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     const userB = `u-b-${randomUUID().slice(0, 6)}`;
 
     const clientA = await openClientFor(userA);
-    const subA = await clientA.subscribe(`#${userA}`);
+    const subA = await clientA.subscribe(`${channelPrefix}${userA}`);
     expect(subA.error).toBeUndefined();
 
     // User B must NOT be allowed to subscribe to User A's personal channel
     const clientB = await openClientFor(userB);
-    const subCross = await clientB.subscribe(`#${userA}`);
+    const subCross = await clientB.subscribe(`${channelPrefix}${userA}`);
     expect(subCross.error?.code).toBe(103);
 
     const eventId = randomUUID();
@@ -881,7 +698,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     expect(inboxRow).toBeTruthy();
 
     const pub = await clientA.nextPublication();
-    expect(pub.channel).toBe(`#${userA}`);
+    expect(pub.channel).toBe(`${channelPrefix}${userA}`);
     expect(pub.data).toMatchObject({
       kind: 'created',
       notification: {
@@ -1035,7 +852,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     const user2 = `u-rpc2-${randomUUID().slice(0, 6)}`;
 
     const client1 = await openClientFor(user1);
-    const sub1 = await client1.subscribe(`#${user1}`);
+    const sub1 = await client1.subscribe(`${channelPrefix}${user1}`);
     expect(sub1.error).toBeUndefined();
 
     // Create 3 notifications for user1 and 1 for user2
@@ -1223,7 +1040,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     await delay(150);
 
     const recoveredClient = await openClientFor(user1);
-    const recSub = await recoveredClient.subscribe(`#${user1}`, {
+    const recSub = await recoveredClient.subscribe(`${channelPrefix}${user1}`, {
       recover: true,
       offset: lastOffset,
       epoch,
@@ -1252,11 +1069,11 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
 
     // 1. Prove real Centrifugo would allow userB to read #<userA>,<userB> if we ever published to it.
     const clientA = await openClientFor(userA);
-    const subA = await clientA.subscribe(`#${userA}`);
+    const subA = await clientA.subscribe(`${channelPrefix}${userA}`);
     expect(subA.error).toBeUndefined();
 
     const clientB = await openClientFor(userB);
-    const subInjected = await clientB.subscribe(`#${injectedRecipient}`);
+    const subInjected = await clientB.subscribe(`${channelPrefix}${injectedRecipient}`);
     expect(subInjected.error).toBeUndefined();
 
     // 2. Event fromField with "userA,userB" and actor=userB -> NonRetryableError (DLQ), 0 DB rows, 0 Centrifugo messages.

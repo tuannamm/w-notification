@@ -22,7 +22,7 @@
   },
   "references": [
     {
-      "path": "../lib-infrastructure/libs/events"
+      "path": "../lib-infrastructure/libs/service-discovery-client"
     },
     {
       "path": "../lib-infrastructure/libs/rabbitmq"
@@ -34,13 +34,16 @@
       "path": "../lib-infrastructure/libs/gateway-rpc"
     },
     {
+      "path": "../lib-infrastructure/libs/events"
+    },
+    {
       "path": "../lib-infrastructure/libs/database"
     },
     {
       "path": "../lib-infrastructure/libs/core"
     },
     {
-      "path": "../lib-infrastructure/libs/service-discovery-client"
+      "path": "../lib-infrastructure/libs/keycloak"
     },
     {
       "path": "../lib-infrastructure/libs/jest-preset"

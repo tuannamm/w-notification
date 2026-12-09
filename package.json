@@ -31,7 +31,7 @@
     "test:watch": "node -e \"require('@lib-infrastructure/jest-preset/run-jest')\" -- --config jest.config.cjs --watch",
     "test:cov": "node -e \"require('@lib-infrastructure/jest-preset/run-jest')\" -- --config jest.config.cjs --coverage --runInBand",
     "test:debug": "node -e \"require('@lib-infrastructure/jest-preset/run-jest')\" -- --inspect-brk --config jest.config.cjs --runInBand",
-    "test:integration": "node -e \"require('@lib-infrastructure/jest-preset/run-jest')\" -- --config jest.integration.config.cjs --runInBand",
+    "test:integration": "node -e \"require('@lib-infrastructure/jest-preset/run-jest')\" -- --config jest.integration.config.cjs --maxWorkers=2",
     "test:e2e": "node -e \"require('@lib-infrastructure/jest-preset/run-jest')\" -- --config jest.e2e.config.cjs --runInBand --passWithNoTests"
   },
   "dependencies": {
@@ -56,6 +56,7 @@
     "rxjs": "^7.8.1"
   },
   "devDependencies": {
+    "@lib-infrastructure/keycloak": "^0.0.1",
     "@lib-infrastructure/jest-preset": "^0.0.1",
     "@nestjs/cli": "^12.0.0",
     "@nestjs/testing": "^12.0.1",
@@ -79,7 +80,7 @@
     "targets": {
       "test": {
         "dependsOn": [],
-        "cache": false
+        "cache": true
       },
       "test:integration": {
         "dependsOn": [],
