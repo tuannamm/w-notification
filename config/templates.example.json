@@ -1,0 +1,10 @@
+{
+  "item.assigned": {
+    "title": "New assignment",
+    "body": "You were assigned {{itemTitle}} in {{groupName}}"
+  },
+  "request.pending": {
+    "title": "Action required",
+    "body": "Pending request: {{subjectLabel}}"
+  }
+}

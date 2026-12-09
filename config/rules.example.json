@@ -1,0 +1,48 @@
+[
+  {
+    "event": "item.assigned",
+    "version": 1,
+    "recipients": [
+      {
+        "fromField": "data.assigneeId"
+      }
+    ],
+    "excludeActor": true,
+    "template": "item.assigned",
+    "params": {
+      "itemTitle": "data.itemTitle",
+      "groupName": "data.groupName"
+    },
+    "link": {
+      "type": "item",
+      "id": "data.itemId"
+    }
+  },
+  {
+    "event": "request.created",
+    "version": 1,
+    "recipients": [
+      {
+        "fromField": "data.reviewers"
+      },
+      {
+        "permission": "requests:review",
+        "when": [
+          {
+            "field": "data.reviewers",
+            "isEmpty": true
+          }
+        ]
+      }
+    ],
+    "excludeActor": true,
+    "template": "request.pending",
+    "params": {
+      "subjectLabel": "data.subjectLabel"
+    },
+    "link": {
+      "type": "request",
+      "id": "data.requestId"
+    }
+  }
+]
