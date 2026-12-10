@@ -3,8 +3,8 @@ export interface NotificationLink {
   readonly id: string;
 }
 
-export interface NotificationRecord {
-  readonly _id: string;
+export interface NotificationState {
+  readonly id: string;
   readonly userId: string;
   readonly template: string;
   readonly title: string;
@@ -15,6 +15,49 @@ export interface NotificationRecord {
   readonly sourceEventId: string;
   readonly createdAt: Date;
   readonly readAt: Date | null;
+}
+
+function copyState(state: NotificationState): NotificationState {
+  return {
+    ...state,
+    params: { ...state.params },
+    ...(state.link === undefined ? {} : { link: { ...state.link } }),
+    createdAt: new Date(state.createdAt),
+    readAt: state.readAt === null ? null : new Date(state.readAt),
+  };
+}
+
+export class Notification {
+  private constructor(private state: NotificationState) {}
+
+  static create(state: NotificationState): Notification {
+    return new Notification(copyState(state));
+  }
+
+  static reconstitute(state: NotificationState): Notification {
+    return new Notification(copyState(state));
+  }
+
+  get id(): string {
+    return this.state.id;
+  }
+  get userId(): string {
+    return this.state.userId;
+  }
+
+  markRead(readAt: Date): boolean {
+    if (this.state.readAt !== null) return false;
+    this.state = { ...this.state, readAt: new Date(readAt) };
+    return true;
+  }
+
+  canDelete(userId: string): boolean {
+    return this.state.userId === userId;
+  }
+
+  snapshot(): Readonly<NotificationState> {
+    return copyState(this.state);
+  }
 }
 
 export interface NotificationView {
@@ -62,10 +105,11 @@ function toIsoString(value: Date | string): string {
 }
 
 export function toNotificationView(
-  record: NotificationRecord,
+  notification: Notification,
 ): NotificationView {
+  const record = notification.snapshot();
   return {
-    id: record._id,
+    id: record.id,
     userId: record.userId,
     template: record.template,
     title: record.title,

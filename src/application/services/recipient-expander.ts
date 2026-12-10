@@ -13,13 +13,11 @@ import { isValidUserId } from '../../domain/models/user-id';
 import {
   MaxRecipientsExceededError,
   PermissionExpansionTimeoutError,
-} from '../../infrastructure/rpc/permission-recipients.client';
+} from '../errors/max-recipients-exceeded.error';
 import type { PermissionRecipientsPort } from '../ports/notification.ports';
 
 export type RecipientExpansionErrorReason =
-  | 'invalid-recipient-field'
-  | 'invalid-actor-id'
-  | 'max-recipients-exceeded';
+  'invalid-recipient-field' | 'invalid-actor-id' | 'max-recipients-exceeded';
 
 export class RecipientExpansionError extends Error {
   constructor(

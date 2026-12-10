@@ -1,4 +1,3 @@
-import type { Connection, Model } from 'mongoose';
 import {
   DatabaseError,
   paginate,
@@ -11,12 +10,12 @@ import type {
   NotificationRepositoryPort,
 } from '../../../application/ports/notification.ports';
 import { notificationListSpec } from '../../../bootstrap/list-specs';
+import { type Notification } from '../../../domain/models/notification';
 import {
-  toNotificationView,
-  type NotificationRecord,
-  type NotificationView,
-} from '../../../domain/models/notification';
-import { createNotificationSchema } from './notification.schema';
+  NotificationStorage,
+  type NotificationPersistenceEntity,
+} from './notification-persistence.entity';
+import { toDomain, toPersistence } from './notification.mapper';
 
 function isTransientMongoError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -38,25 +37,13 @@ function isTransientMongoError(error: unknown): boolean {
 }
 
 export class MongoNotificationRepository implements NotificationRepositoryPort {
-  private readonly model: Model<NotificationRecord>;
-
   constructor(
-    connection: Connection,
-    collectionName: string,
+    private readonly storage: NotificationStorage,
     private readonly uow?: Pick<UnitOfWork, 'currentSession'>,
-  ) {
-    const modelName = `Notification_${collectionName}`;
-    this.model =
-      (connection.models[modelName] as Model<NotificationRecord> | undefined) ??
-      connection.model<NotificationRecord>(
-        modelName,
-        createNotificationSchema(collectionName),
-        collectionName,
-      );
-  }
+  ) {}
 
-  getModel(): Model<NotificationRecord> {
-    return this.model;
+  private get model() {
+    return this.storage.getModel();
   }
 
   private async execute<T>(operation: () => Promise<T>): Promise<T> {
@@ -76,27 +63,6 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
       }
       throw wrapped;
     }
-  }
-
-  async ensureIndexes(): Promise<void> {
-    const collection = this.model.collection;
-    await Promise.all([
-      collection.createIndex(
-        { userId: 1, createdAt: -1, _id: -1 },
-        { name: 'notification_user_created_at_desc' },
-      ),
-      collection.createIndex(
-        { userId: 1, readAt: 1, createdAt: -1, _id: -1 },
-        { name: 'notification_user_read_at_created_at_desc' },
-      ),
-      collection.createIndex(
-        { sourceEventId: 1, userId: 1 },
-        {
-          name: 'notification_source_event_user_unique',
-          unique: true,
-        },
-      ),
-    ]);
   }
 
   async findExistingUserIdsBySourceEvent(
@@ -126,12 +92,13 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
     });
   }
 
-  async insertMany(records: readonly NotificationRecord[]): Promise<void> {
+  async insertMany(records: readonly Notification[]): Promise<void> {
     if (records.length === 0) {
       return;
     }
+    // The unique event/user index enforces deduplication across concurrent consumers.
     await this.execute(() =>
-      this.model.collection.insertMany(records as any[], {
+      this.model.collection.insertMany(records.map(toPersistence) as any[], {
         ordered: true,
         session: this.uow?.currentSession(),
       }),
@@ -141,7 +108,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
   async list(
     userId: string,
     filter: NotificationListFilter,
-  ): Promise<Page<NotificationView>> {
+  ): Promise<Page<Notification>> {
     if (filter.order !== undefined && filter.order !== 'desc') {
       throw new PaginationError(
         'INVALID_SORT',
@@ -157,7 +124,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
     }
 
     return this.execute(() =>
-      paginate<NotificationView, NotificationRecord>(this.model, {
+      paginate<Notification, NotificationPersistenceEntity>(this.model, {
         spec: notificationListSpec,
         request: {
           sort: filter.sort,
@@ -168,7 +135,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
         },
         baseScope: { userId },
         filter: mongoFilter,
-        map: toNotificationView,
+        map: toDomain,
       }),
     );
   }
@@ -189,6 +156,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
   ): Promise<MarkReadResult | null> {
     return this.execute(async () => {
       const session = this.uow?.currentSession();
+      // This conditional update atomically preserves the first read timestamp.
       const updated = await this.model
         .findOneAndUpdate(
           { _id: id, userId, readAt: null },
@@ -200,7 +168,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
 
       if (updated) {
         return {
-          record: updated as NotificationRecord,
+          record: toDomain(updated as NotificationPersistenceEntity),
           changed: true,
         };
       }
@@ -216,7 +184,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
       }
 
       return {
-        record: existing as NotificationRecord,
+        record: toDomain(existing as NotificationPersistenceEntity),
         changed: false,
       };
     });
@@ -224,6 +192,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
 
   async markAllRead(userId: string, readAt: Date): Promise<number> {
     return this.execute(async () => {
+      // MongoDB applies the unread guard atomically for each matching document.
       const result = await this.model.collection.updateMany(
         { userId, readAt: null },
         { $set: { readAt } },
@@ -235,6 +204,7 @@ export class MongoNotificationRepository implements NotificationRepositoryPort {
 
   async deleteById(userId: string, id: string): Promise<boolean> {
     return this.execute(async () => {
+      // The user guard enforces ownership atomically with deletion.
       const result = await this.model
         .deleteOne({ _id: id, userId }, { session: this.uow?.currentSession() })
         .exec();

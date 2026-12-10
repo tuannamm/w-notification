@@ -1,7 +1,6 @@
 import { Inject, Logger, Optional } from '@nestjs/common';
 import { CommandHandler, type ICommandHandler } from '@nestjs/cqrs';
 import { toSafeErrorSummary } from '@lib-infrastructure/core';
-import { UnitOfWork } from '@lib-infrastructure/database';
 import type { ConsumedEnvelope } from '@lib-infrastructure/events';
 import { NonRetryableError } from '@lib-infrastructure/rabbitmq';
 import {
@@ -17,10 +16,11 @@ import {
   NOTIFICATION_REPOSITORY,
   NOTIFICATION_RULES,
   NOTIFICATION_TEMPLATES,
+  NOTIFICATION_TRANSACTION_RUNNER,
 } from '../../bootstrap/tokens';
 import {
   toNotificationView,
-  type NotificationRecord,
+  Notification,
 } from '../../domain/models/notification';
 import {
   RuleFieldError,
@@ -33,7 +33,7 @@ import {
   renderTemplate,
   type TemplateRegistry,
 } from '../../domain/templates/template-engine';
-import { MaxRecipientsExceededError } from '../../infrastructure/rpc/permission-recipients.client';
+import { MaxRecipientsExceededError } from '../errors/max-recipients-exceeded.error';
 import type {
   ClockPort,
   IdGeneratorPort,
@@ -47,9 +47,7 @@ import {
 } from '../services/recipient-expander';
 
 export class ProcessNotificationEventCommand {
-  constructor(
-    readonly envelope: ConsumedEnvelope<Record<string, unknown>>,
-  ) {}
+  constructor(readonly envelope: ConsumedEnvelope<Record<string, unknown>>) {}
 }
 
 export interface ProcessNotificationEventResult {
@@ -57,13 +55,10 @@ export interface ProcessNotificationEventResult {
 }
 
 @CommandHandler(ProcessNotificationEventCommand)
-export class ProcessNotificationEventHandler
-  implements
-    ICommandHandler<
-      ProcessNotificationEventCommand,
-      ProcessNotificationEventResult
-    >
-{
+export class ProcessNotificationEventHandler implements ICommandHandler<
+  ProcessNotificationEventCommand,
+  ProcessNotificationEventResult
+> {
   private readonly logger = new Logger(ProcessNotificationEventHandler.name);
 
   constructor(
@@ -76,7 +71,8 @@ export class ProcessNotificationEventHandler
     private readonly repository: NotificationRepositoryPort,
     @Inject(NOTIFICATION_REALTIME_PUBLISHER)
     private readonly realtime: NotificationRealtimePublisherPort,
-    private readonly uow: UnitOfWork,
+    @Inject(NOTIFICATION_TRANSACTION_RUNNER)
+    private readonly uow: TransactionRunnerPort,
     @Inject(NOTIFICATION_CLOCK)
     private readonly clock: ClockPort,
     @Inject(NOTIFICATION_ID_GENERATOR)
@@ -104,11 +100,10 @@ export class ProcessNotificationEventHandler
     const expansionTimeoutMs =
       this.config?.permissionExpansionTimeoutMs ??
       DEFAULT_PERMISSION_EXPANSION_TIMEOUT_MS;
-    const maxRecipients =
-      this.config?.maxRecipients ?? DEFAULT_MAX_RECIPIENTS;
+    const maxRecipients = this.config?.maxRecipients ?? DEFAULT_MAX_RECIPIENTS;
     const deadlineMs = Date.now() + expansionTimeoutMs;
 
-    const candidatesByUser = new Map<string, NotificationRecord>();
+    const candidatesByUser = new Map<string, Notification>();
     const createdAt = this.clock.now();
 
     for (const rule of matched) {
@@ -147,19 +142,22 @@ export class ProcessNotificationEventHandler
         if (candidatesByUser.size >= maxRecipients) {
           throw new NonRetryableError('max-recipients-exceeded');
         }
-        candidatesByUser.set(userId, {
-          _id: this.ids.next(),
+        candidatesByUser.set(
           userId,
-          template: rule.template,
-          title: rendered.title,
-          body: rendered.body,
-          params: { ...plan.params },
-          ...(plan.link !== undefined ? { link: plan.link } : {}),
-          source: envelope.source,
-          sourceEventId: envelope.id,
-          createdAt,
-          readAt: null,
-        });
+          Notification.create({
+            id: this.ids.next(),
+            userId,
+            template: rule.template,
+            title: rendered.title,
+            body: rendered.body,
+            params: { ...plan.params },
+            ...(plan.link !== undefined ? { link: plan.link } : {}),
+            source: envelope.source,
+            sourceEventId: envelope.id,
+            createdAt,
+            readAt: null,
+          }),
+        );
       }
     }
 
@@ -176,7 +174,7 @@ export class ProcessNotificationEventHandler
           candidateUserIds,
         );
 
-      const recordsToInsert: NotificationRecord[] = [];
+      const recordsToInsert: Notification[] = [];
       for (const [userId, record] of candidatesByUser.entries()) {
         if (!existingUserIds.has(userId)) {
           recordsToInsert.push(record);

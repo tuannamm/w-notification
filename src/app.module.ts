@@ -37,6 +37,7 @@ import {
   NOTIFICATION_REPOSITORY,
   NOTIFICATION_RULES,
   NOTIFICATION_TEMPLATES,
+  NOTIFICATION_TRANSACTION_RUNNER,
   PERMISSION_RECIPIENTS_CLIENT,
 } from './bootstrap/tokens';
 import {
@@ -47,6 +48,7 @@ import {
   NotificationConfigError,
   loadTemplatesFromFile,
 } from './domain/templates/template-engine';
+import { NotificationStorage } from './infrastructure/persistence/mongoose/notification-persistence.entity';
 import { MongoNotificationRepository } from './infrastructure/persistence/mongoose/notification.repository';
 import { CentrifugoRealtimePublisher } from './infrastructure/realtime/centrifugo.publisher';
 import { ServicePermissionRecipientsClient } from './infrastructure/rpc/permission-recipients.client';
@@ -90,6 +92,12 @@ export class AppModule {
         CqrsModule.forRoot(),
         configModule,
         DatabaseModule,
+        DatabaseModule.forFeature([
+          {
+            repository: NotificationStorage,
+            collection: cfg.notificationCollection,
+          },
+        ]),
         rabbitMQ,
         EventConsumeModule.forRoot(),
         ServiceDiscoveryModule.forRoot(),
@@ -113,6 +121,7 @@ export class AppModule {
         }),
       ],
       providers: [
+        { provide: NOTIFICATION_TRANSACTION_RUNNER, useExisting: UnitOfWork },
         {
           provide: NOTIFICATION_CONFIG,
           useValue: cfg,
@@ -127,19 +136,11 @@ export class AppModule {
         },
         {
           provide: NOTIFICATION_REPOSITORY,
-          inject: [getDatabaseConnectionToken(), NOTIFICATION_CONFIG, UnitOfWork],
-          useFactory: async (
-            connection: DatabaseConnection,
-            config: NotificationConfig,
-            uow: UnitOfWork,
-          ) => {
-            const repository = new MongoNotificationRepository(
-              connection,
-              config.notificationCollection,
-              uow,
-            );
-            await repository.ensureIndexes();
-            return repository;
+          inject: [NotificationStorage, UnitOfWork],
+          useFactory: async (storage: NotificationStorage, uow: UnitOfWork) => {
+            await storage.onModuleInit();
+            await storage.ensureIndexes();
+            return new MongoNotificationRepository(storage, uow);
           },
         },
         {

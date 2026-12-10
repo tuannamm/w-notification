@@ -1,6 +1,6 @@
 import type { ConsumedEnvelope } from '@lib-infrastructure/events';
 import { NonRetryableError } from '@lib-infrastructure/rabbitmq';
-import type { NotificationRecord } from '../../domain/models/notification';
+import type { Notification } from '../../domain/models/notification';
 import { parseRules } from '../../domain/rules/rule-engine';
 import { parseTemplates } from '../../domain/templates/template-engine';
 import {
@@ -68,7 +68,7 @@ describe('ProcessNotificationEventHandler', () => {
     permissionError?: Error;
     maxRecipients?: number;
   }) {
-    const inserted: NotificationRecord[] = [];
+    const inserted: Notification[] = [];
     const published: unknown[] = [];
     let committed = false;
 
@@ -175,7 +175,7 @@ describe('ProcessNotificationEventHandler', () => {
 
     expect(res).toEqual({ createdCount: 1 });
     expect(inserted).toHaveLength(1);
-    expect(inserted[0]).toMatchObject({
+    expect(inserted[0].snapshot()).toMatchObject({
       userId: 'u-target',
       template: 'item.assigned',
       title: 'Assigned',
@@ -188,7 +188,7 @@ describe('ProcessNotificationEventHandler', () => {
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
       userId: 'u-target',
-      event: { kind: 'created', notification: { id: inserted[0]._id } },
+      event: { kind: 'created', notification: { id: inserted[0].id } },
     });
   });
 

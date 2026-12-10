@@ -1,8 +1,7 @@
 import type { Page, SortOrder } from '@lib-infrastructure/pagination';
 import type {
   NotificationRealtimeEvent,
-  NotificationRecord,
-  NotificationView,
+  Notification,
 } from '../../domain/models/notification';
 
 export interface NotificationListFilter {
@@ -15,7 +14,7 @@ export interface NotificationListFilter {
 }
 
 export interface MarkReadResult {
-  readonly record: NotificationRecord;
+  readonly record: Notification;
   readonly changed: boolean;
 }
 
@@ -24,11 +23,11 @@ export interface NotificationRepositoryPort {
     sourceEventId: string,
     userIds: readonly string[],
   ): Promise<ReadonlySet<string>>;
-  insertMany(records: readonly NotificationRecord[]): Promise<void>;
+  insertMany(records: readonly Notification[]): Promise<void>;
   list(
     userId: string,
     filter: NotificationListFilter,
-  ): Promise<Page<NotificationView>>;
+  ): Promise<Page<Notification>>;
   countUnread(userId: string): Promise<number>;
   markRead(
     userId: string,

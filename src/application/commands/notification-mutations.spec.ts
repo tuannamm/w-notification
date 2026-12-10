@@ -1,5 +1,5 @@
 import type { GatewayActor } from '@lib-infrastructure/gateway-rpc';
-import type { NotificationRecord } from '../../domain/models/notification';
+import { Notification } from '../../domain/models/notification';
 import { ApplicationError } from '../errors/application-error';
 import type {
   NotificationRealtimePublisherPort,
@@ -29,8 +29,8 @@ describe('Notification RPC mutation and query handlers', () => {
     permissions: new Set(),
   };
 
-  const sampleRecord: NotificationRecord = {
-    _id: '11111111-1111-4111-8111-111111111111',
+  const sampleRecord = Notification.reconstitute({
+    id: '11111111-1111-4111-8111-111111111111',
     userId: 'u-owner',
     template: 'item.assigned',
     title: 'Assigned',
@@ -40,7 +40,7 @@ describe('Notification RPC mutation and query handlers', () => {
     sourceEventId: 'evt-1',
     createdAt: new Date('2026-12-09T09:00:00.000Z'),
     readAt: new Date('2026-12-09T10:00:00.000Z'),
-  };
+  });
 
   function createDeps() {
     const repository: jest.Mocked<NotificationRepositoryPort> = {
@@ -102,9 +102,7 @@ describe('Notification RPC mutation and query handlers', () => {
       clock,
     );
     await expect(
-      handler.execute(
-        new MarkNotificationReadCommand(actor, sampleRecord._id),
-      ),
+      handler.execute(new MarkNotificationReadCommand(actor, sampleRecord.id)),
     ).rejects.toMatchObject({
       name: 'ApplicationError',
       code: 'NOTIFICATION_NOT_FOUND',
@@ -125,12 +123,12 @@ describe('Notification RPC mutation and query handlers', () => {
       changed: true,
     });
     const view1 = await handler.execute(
-      new MarkNotificationReadCommand(actor, sampleRecord._id),
+      new MarkNotificationReadCommand(actor, sampleRecord.id),
     );
     expect(view1.readAt).toBe('2026-12-09T10:00:00.000Z');
     expect(realtime.publishToUser).toHaveBeenCalledWith('u-owner', {
       kind: 'read',
-      id: sampleRecord._id,
+      id: sampleRecord.id,
       readAt: '2026-12-09T10:00:00.000Z',
     });
 
@@ -140,7 +138,7 @@ describe('Notification RPC mutation and query handlers', () => {
       changed: false,
     });
     await handler.execute(
-      new MarkNotificationReadCommand(actor, sampleRecord._id),
+      new MarkNotificationReadCommand(actor, sampleRecord.id),
     );
     expect(realtime.publishToUser).not.toHaveBeenCalled();
   });
@@ -174,17 +172,17 @@ describe('Notification RPC mutation and query handlers', () => {
 
     repository.deleteById.mockResolvedValueOnce(false);
     await expect(
-      handler.execute(new DeleteNotificationCommand(actor, sampleRecord._id)),
+      handler.execute(new DeleteNotificationCommand(actor, sampleRecord.id)),
     ).rejects.toBeInstanceOf(ApplicationError);
     expect(realtime.publishToUser).not.toHaveBeenCalled();
 
     repository.deleteById.mockResolvedValueOnce(true);
     await expect(
-      handler.execute(new DeleteNotificationCommand(actor, sampleRecord._id)),
+      handler.execute(new DeleteNotificationCommand(actor, sampleRecord.id)),
     ).resolves.toEqual({ deleted: true });
     expect(realtime.publishToUser).toHaveBeenCalledWith('u-owner', {
       kind: 'deleted',
-      id: sampleRecord._id,
+      id: sampleRecord.id,
     });
   });
 

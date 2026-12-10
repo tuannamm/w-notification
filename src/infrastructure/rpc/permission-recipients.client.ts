@@ -12,21 +12,11 @@ import { isValidUserId } from '../../domain/models/user-id';
 
 const MAX_PERMISSION_PAGES = 1000;
 
-export class PermissionExpansionTimeoutError extends Error {
-  constructor() {
-    super('Permission recipient expansion exceeded time budget');
-    this.name = 'PermissionExpansionTimeoutError';
-  }
-}
+export { PermissionExpansionTimeoutError } from '../../application/errors/max-recipients-exceeded.error';
+import { PermissionExpansionTimeoutError } from '../../application/errors/max-recipients-exceeded.error';
 
-export class MaxRecipientsExceededError extends Error {
-  readonly reason = 'max-recipients-exceeded' as const;
-
-  constructor() {
-    super('Notification recipient count exceeded configured limit');
-    this.name = 'MaxRecipientsExceededError';
-  }
-}
+export { MaxRecipientsExceededError } from '../../application/errors/max-recipients-exceeded.error';
+import { MaxRecipientsExceededError } from '../../application/errors/max-recipients-exceeded.error';
 
 export interface PermissionListRpcRequest {
   readonly permission: string;
@@ -164,7 +154,8 @@ export class ServicePermissionRecipientsClient
 
       if (
         result.nextCursor !== null &&
-        (typeof result.nextCursor !== 'string' || result.nextCursor.length === 0)
+        (typeof result.nextCursor !== 'string' ||
+          result.nextCursor.length === 0)
       ) {
         throw new Error(
           'Invalid nextCursor in permission recipients RPC response',
@@ -180,7 +171,10 @@ export class ServicePermissionRecipientsClient
         );
       }
 
-      if (result.includesUnassignedDefaultMembers === true && !warnedIncomplete) {
+      if (
+        result.includesUnassignedDefaultMembers === true &&
+        !warnedIncomplete
+      ) {
         warnedIncomplete = true;
         this.logger.warn(
           JSON.stringify({

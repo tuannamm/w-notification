@@ -38,10 +38,10 @@ export {
 } from './application/services/recipient-expander';
 
 export {
-  toNotificationView,
   type NotificationLink,
   type NotificationRealtimeEvent,
-  type NotificationRecord,
+  Notification,
+  type NotificationState,
   type NotificationView,
 } from './domain/models/notification';
 
@@ -57,3 +57,19 @@ export {
   resolveNotificationConfig,
   type NotificationConfig,
 } from './bootstrap/config';
+
+export type { NotificationPersistenceEntity as NotificationRecord } from './infrastructure/persistence/mongoose/notification-persistence.entity';
+
+import {
+  Notification,
+  toNotificationView as toView,
+  type NotificationView,
+} from './domain/models/notification';
+import { toDomain } from './infrastructure/persistence/mongoose/notification.mapper';
+import type { NotificationPersistenceEntity } from './infrastructure/persistence/mongoose/notification-persistence.entity';
+
+export function toNotificationView(
+  record: Notification | NotificationPersistenceEntity,
+): NotificationView {
+  return toView(record instanceof Notification ? record : toDomain(record));
+}

@@ -1,6 +1,7 @@
 import { DatabaseError } from '@lib-infrastructure/database';
 import { PaginationError } from '@lib-infrastructure/pagination';
 import { mapNotificationError } from '../../../presentation/tcp/filters/notification-error.filter';
+import { Notification } from '../../../domain/models/notification';
 import { MongoNotificationRepository } from './notification.repository';
 
 describe('MongoNotificationRepository error wrapping', () => {
@@ -27,13 +28,7 @@ describe('MongoNotificationRepository error wrapping', () => {
       findOneAndUpdate: () => chain,
       deleteOne: () => ({ exec: fail }),
     };
-    const connection = {
-      models: { Notification_notifications: model },
-    };
-    return new MongoNotificationRepository(
-      connection as any,
-      'notifications',
-    );
+    return new MongoNotificationRepository({ getModel: () => model } as any);
   }
 
   it('wraps Mongo driver errors into DatabaseError (503 DEPENDENCY_UNAVAILABLE)', async () => {
@@ -44,8 +39,8 @@ describe('MongoNotificationRepository error wrapping', () => {
       () => repo.findExistingUserIdsBySourceEvent('e-1', ['u-1']),
       () =>
         repo.insertMany([
-          {
-            _id: 'n-1',
+          Notification.create({
+            id: 'n-1',
             userId: 'u-1',
             template: 't',
             title: 'T',
@@ -55,7 +50,7 @@ describe('MongoNotificationRepository error wrapping', () => {
             sourceEventId: 'e-1',
             createdAt: new Date(),
             readAt: null,
-          },
+          }),
         ]),
       () => repo.list('u-1', {}),
       () => repo.countUnread('u-1'),
