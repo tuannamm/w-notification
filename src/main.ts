@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { Transport, type MicroserviceOptions } from '@nestjs/microservices';
 import { startRabbitMQ } from '@lib-infrastructure/rabbitmq';
 import { AppModule } from './app.module';
+import { NotificationConfigError } from './domain/templates/template-engine';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule.forRoot(), {
@@ -27,9 +28,12 @@ async function bootstrap() {
   }
 }
 
-void bootstrap().catch(() => {
+void bootstrap().catch((error: unknown) => {
+  // Config errors name keys only; other errors may carry connection strings.
   console.error(
-    'Notification service startup failed; check configuration and dependency availability',
+    error instanceof NotificationConfigError
+      ? `Notification service startup failed: ${error.message}`
+      : 'Notification service startup failed; check configuration and dependency availability',
   );
   process.exitCode = 1;
 });

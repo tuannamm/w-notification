@@ -13,6 +13,8 @@ import {
 
 describe('resolveNotificationConfig', () => {
   const baseEnv: Record<string, string | undefined> = {
+    MONGODB_URI: 'mongodb://localhost:27017/test',
+    RABBITMQ_URI: 'amqp://localhost:5672',
     RABBITMQ_EXCHANGE: 'events.bus',
     NOTIFICATION_TEMPLATES_PATH: '/tmp/templates.json',
     NOTIFICATION_RULES_PATH: '/tmp/rules.json',

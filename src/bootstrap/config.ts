@@ -115,88 +115,90 @@ function validateHttpUrl(raw: string, key: string): string {
 export function resolveNotificationConfig(
   env: Record<string, string | undefined> = process.env,
 ): NotificationConfig {
-  const authorizationService = readOptionalNonEmpty(
-    env,
-    'AUTHORIZATION_SERVICE',
+  // Report every bad key at once; messages name keys only, never values.
+  const errors: string[] = [];
+  const check = <T>(read: () => T): T => {
+    try {
+      return read();
+    } catch (error) {
+      if (!(error instanceof NotificationConfigError)) throw error;
+      errors.push(error.message);
+      return undefined as T; // never returned to callers: errors throw below
+    }
+  };
+  const required = (key: string) => check(() => readRequired(env, key));
+  const text = (key: string, fallback: string) =>
+    check(() => readNonEmptyWithFallback(env, key, fallback));
+  const int = (key: string, fallback: number, min: number, max: number) =>
+    check(() => readIntWithFallback(env, key, fallback, min, max));
+
+  // Read by the database and RabbitMQ libraries; checked here so they are named too.
+  required('MONGODB_URI');
+  required('RABBITMQ_URI');
+
+  const authorizationService = check(() =>
+    readOptionalNonEmpty(env, 'AUTHORIZATION_SERVICE'),
   );
-  const registryUrl = validateHttpUrl(
-    readNonEmptyWithFallback(env, 'REGISTRY_URL', 'http://localhost:8500'),
-    'REGISTRY_URL',
+  const registryUrl = check(() =>
+    validateHttpUrl(
+      readNonEmptyWithFallback(env, 'REGISTRY_URL', 'http://localhost:8500'),
+      'REGISTRY_URL',
+    ),
   );
-  const centrifugoApiUrl = validateHttpUrl(
-    readRequired(env, 'CENTRIFUGO_API_URL'),
-    'CENTRIFUGO_API_URL',
+  const centrifugoApiUrl = check(() =>
+    validateHttpUrl(
+      readRequired(env, 'CENTRIFUGO_API_URL'),
+      'CENTRIFUGO_API_URL',
+    ),
   );
 
-  const centrifugoChannelPrefix = readNonEmptyWithFallback(
-    env,
-    'CENTRIFUGO_CHANNEL_PREFIX',
-    '#',
-  );
-  if (!isValidCentrifugoChannelPrefix(centrifugoChannelPrefix)) {
-    throw new NotificationConfigError(
-      'CENTRIFUGO_CHANNEL_PREFIX must match /^(?:[a-zA-Z0-9_-]+:)?#$/',
+  const centrifugoChannelPrefix = check(() => {
+    const prefix = readNonEmptyWithFallback(
+      env,
+      'CENTRIFUGO_CHANNEL_PREFIX',
+      '#',
     );
-  }
+    if (!isValidCentrifugoChannelPrefix(prefix)) {
+      throw new NotificationConfigError(
+        'CENTRIFUGO_CHANNEL_PREFIX must match /^(?:[a-zA-Z0-9_-]+:)?#$/',
+      );
+    }
+    return prefix;
+  });
 
-  return {
-    notificationCollection: readNonEmptyWithFallback(
-      env,
-      'NOTIFICATION_COLLECTION',
-      'notifications',
-    ),
-    rabbitmqQueue: readNonEmptyWithFallback(
-      env,
-      'RABBITMQ_QUEUE',
-      'w-notification',
-    ),
-    rabbitmqExchange: readRequired(env, 'RABBITMQ_EXCHANGE'),
+  const config: NotificationConfig = {
+    notificationCollection: text('NOTIFICATION_COLLECTION', 'notifications'),
+    rabbitmqQueue: text('RABBITMQ_QUEUE', 'w-notification'),
+    rabbitmqExchange: required('RABBITMQ_EXCHANGE'),
     registryUrl,
-    templatesPath: readRequired(env, 'NOTIFICATION_TEMPLATES_PATH'),
-    rulesPath: readRequired(env, 'NOTIFICATION_RULES_PATH'),
+    templatesPath: required('NOTIFICATION_TEMPLATES_PATH'),
+    rulesPath: required('NOTIFICATION_RULES_PATH'),
     ...(authorizationService !== undefined ? { authorizationService } : {}),
-    permissionListPattern: readNonEmptyWithFallback(
-      env,
+    permissionListPattern: text(
       'PERMISSION_LIST_PATTERN',
       'authorization.users.listByPermission',
     ),
-    permissionExpansionTimeoutMs: readIntWithFallback(
-      env,
+    permissionExpansionTimeoutMs: int(
       'PERMISSION_EXPANSION_TIMEOUT_MS',
       DEFAULT_PERMISSION_EXPANSION_TIMEOUT_MS,
       100,
       55_000,
     ),
-    maxRecipients: readIntWithFallback(
-      env,
+    maxRecipients: int(
       'NOTIFICATION_MAX_RECIPIENTS',
       DEFAULT_MAX_RECIPIENTS,
       1,
       100_000,
     ),
     centrifugoApiUrl,
-    centrifugoApiKey: readRequired(env, 'CENTRIFUGO_API_KEY'),
+    centrifugoApiKey: required('CENTRIFUGO_API_KEY'),
     centrifugoChannelPrefix,
-    centrifugoTimeoutMs: readIntWithFallback(
-      env,
-      'CENTRIFUGO_TIMEOUT_MS',
-      2000,
-      50,
-      60_000,
-    ),
-    centrifugoMaxRetries: readIntWithFallback(
-      env,
-      'CENTRIFUGO_MAX_RETRIES',
-      2,
-      0,
-      10,
-    ),
-    centrifugoRetryDelayMs: readIntWithFallback(
-      env,
-      'CENTRIFUGO_RETRY_DELAY_MS',
-      150,
-      0,
-      30_000,
-    ),
+    centrifugoTimeoutMs: int('CENTRIFUGO_TIMEOUT_MS', 2000, 50, 60_000),
+    centrifugoMaxRetries: int('CENTRIFUGO_MAX_RETRIES', 2, 0, 10),
+    centrifugoRetryDelayMs: int('CENTRIFUGO_RETRY_DELAY_MS', 150, 0, 30_000),
   };
+  if (errors.length > 0) {
+    throw new NotificationConfigError(errors.join('; '));
+  }
+  return config;
 }

@@ -60,7 +60,12 @@ export interface AppModuleOptions {
 
 @Module({})
 export class AppModule {
-  static forRoot(options: AppModuleOptions = {}): DynamicModule {
+  static async forRoot(options: AppModuleOptions = {}): Promise<DynamicModule> {
+    // Loads .env into process.env, so it must run before the config is validated.
+    const configModule = await ConfigModule.forRoot({
+      isGlobal: true,
+      cache: true,
+    });
     const env = options.env ?? process.env;
     const cfg = resolveNotificationConfig(env);
     const templates = loadTemplatesFromFile(cfg.templatesPath);
@@ -71,11 +76,6 @@ export class AppModule {
         'AUTHORIZATION_SERVICE is required when notification rules reference permissions',
       );
     }
-
-    const configModule = ConfigModule.forRoot({
-      isGlobal: true,
-      cache: true,
-    });
 
     const rabbitMQ = RabbitMQModule.forRootAsync({
       imports: [ConfigModule],
