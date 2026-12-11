@@ -25,6 +25,7 @@ describe('resolveNotificationConfig', () => {
   it('resolves defaults and trims values cleanly', () => {
     const cfg = resolveNotificationConfig(baseEnv);
     expect(cfg).toEqual({
+      locales: [],
       notificationCollection: 'notifications',
       rabbitmqQueue: 'w-notification',
       rabbitmqExchange: 'events.bus',
@@ -134,7 +135,9 @@ describe('resolveNotificationConfig', () => {
   it('ships generic standalone .env.example pointing to internal example configs', () => {
     const repoRoot = resolve(__dirname, '../..');
     const envRaw = readFileSync(resolve(repoRoot, '.env.example'), 'utf8');
-    expect(envRaw).not.toMatch(/project-management|pm\.events|w-authorization|\.\.\/\.\.\/config/);
+    expect(envRaw).not.toMatch(
+      /project-management|pm\.events|w-authorization|\.\.\/\.\.\/config/,
+    );
 
     const envMap: Record<string, string> = {};
     for (const line of envRaw.split('\n')) {

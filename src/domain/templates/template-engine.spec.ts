@@ -95,6 +95,35 @@ describe('template-engine', () => {
     expect(rendered.body).toContain('Count 42 — note: A long note');
   });
 
+  it('selects configured text from an event field and preserves the fallback', () => {
+    const registry = parseTemplates({
+      notice: {
+        title: 'Notice',
+        body: '{{reason}}',
+        select: {
+          reason: { field: 'data.code', values: { SYSTEM: 'Translated' } },
+        },
+      },
+    });
+    const render = (data: unknown) =>
+      renderTemplate(registry, 'notice', { reason: 'Human text' }, { data })
+        .body;
+    expect(render({ code: 'SYSTEM' })).toBe('Translated');
+    expect(render({ code: null })).toBe('Human text');
+    expect(render({})).toBe('Human text');
+    expect(render({ code: 'UNKNOWN' })).toBe('Human text');
+    expect(render({ code: 'toString' })).toBe('Human text');
+    expect(() =>
+      parseTemplates({
+        notice: {
+          title: 'N',
+          body: '{{reason}}',
+          select: { reason: { field: 'data.__proto__.x', values: { A: 'A' } } },
+        },
+      }),
+    ).toThrow(NotificationConfigError);
+  });
+
   it('throws TemplateRenderError for unknown template or missing/invalid params', () => {
     const registry = parseTemplates({
       'item.assigned': { title: 'Hi', body: 'Item {{name}}' },

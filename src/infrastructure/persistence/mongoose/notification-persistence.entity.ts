@@ -27,6 +27,9 @@ export class NotificationPersistenceEntity {
   @Field({ type: String, required: true }) template!: string;
   @Field({ type: String, required: true }) title!: string;
   @Field({ type: String, required: true }) body!: string;
+  @Field({ type: Schema.Types.Mixed }) content?: Readonly<
+    Record<string, { title: string; body: string }>
+  >;
   @Field({ type: Schema.Types.Mixed, required: true }) params!: Readonly<
     Record<string, string | number>
   >;

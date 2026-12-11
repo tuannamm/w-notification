@@ -9,6 +9,9 @@ export interface NotificationState {
   readonly template: string;
   readonly title: string;
   readonly body: string;
+  readonly content?: Readonly<
+    Record<string, { readonly title: string; readonly body: string }>
+  >;
   readonly params: Readonly<Record<string, string | number>>;
   readonly link?: NotificationLink;
   readonly source: string;
@@ -20,6 +23,16 @@ export interface NotificationState {
 function copyState(state: NotificationState): NotificationState {
   return {
     ...state,
+    ...(state.content
+      ? {
+          content: Object.fromEntries(
+            Object.entries(state.content).map(([locale, item]) => [
+              locale,
+              { ...item },
+            ]),
+          ),
+        }
+      : {}),
     params: { ...state.params },
     ...(state.link === undefined ? {} : { link: { ...state.link } }),
     createdAt: new Date(state.createdAt),
@@ -66,6 +79,9 @@ export interface NotificationView {
   readonly template: string;
   readonly title: string;
   readonly body: string;
+  readonly content?: Readonly<
+    Record<string, { readonly title: string; readonly body: string }>
+  >;
   readonly params: Readonly<Record<string, string | number>>;
   readonly link?: NotificationLink;
   readonly source: string;
@@ -114,6 +130,7 @@ export function toNotificationView(
     template: record.template,
     title: record.title,
     body: record.body,
+    ...(record.content ? { content: record.content } : {}),
     params: { ...record.params },
     ...(record.link !== undefined
       ? { link: { type: record.link.type, id: record.link.id } }

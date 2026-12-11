@@ -67,6 +67,7 @@ describe('ProcessNotificationEventHandler', () => {
     permissionUsers?: string[];
     permissionError?: Error;
     maxRecipients?: number;
+    localized?: boolean;
   }) {
     const inserted: Notification[] = [];
     const published: unknown[] = [];
@@ -121,12 +122,26 @@ describe('ProcessNotificationEventHandler', () => {
     const config = {
       permissionExpansionTimeoutMs: 20_000,
       maxRecipients: options?.maxRecipients ?? 5_000,
+      ...(options?.localized ? { locales: ['aa', 'bb'] } : {}),
     };
 
     let seq = 0;
     const handler = new ProcessNotificationEventHandler(
       rules,
-      templates,
+      options?.localized
+        ? new Map([
+            ['aa', templates],
+            [
+              'bb',
+              parseTemplates({
+                'item.assigned': {
+                  title: 'Second',
+                  body: 'Second {{itemTitle}}',
+                },
+              }),
+            ],
+          ])
+        : templates,
       new RecipientExpander(
         {
           listUserIdsByPermission: options?.permissionError
@@ -189,6 +204,23 @@ describe('ProcessNotificationEventHandler', () => {
     expect(published[0]).toMatchObject({
       userId: 'u-target',
       event: { kind: 'created', notification: { id: inserted[0].id } },
+    });
+  });
+
+  it('stores and publishes every configured locale, using the first as the legacy fields', async () => {
+    const { handler, inserted, published } = createHarness({ localized: true });
+    await handler.execute(new ProcessNotificationEventCommand(makeEnvelope()));
+    const content = {
+      aa: { title: 'Assigned', body: 'Item Write tests' },
+      bb: { title: 'Second', body: 'Second Write tests' },
+    };
+    expect(inserted[0].snapshot()).toMatchObject({
+      title: 'Assigned',
+      body: 'Item Write tests',
+      content,
+    });
+    expect(published[0]).toMatchObject({
+      event: { notification: { content } },
     });
   });
 

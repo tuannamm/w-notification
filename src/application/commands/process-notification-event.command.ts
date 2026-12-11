@@ -65,7 +65,8 @@ export class ProcessNotificationEventHandler implements ICommandHandler<
     @Inject(NOTIFICATION_RULES)
     private readonly rules: readonly NotificationRule[],
     @Inject(NOTIFICATION_TEMPLATES)
-    private readonly templates: TemplateRegistry,
+    private readonly templates:
+      TemplateRegistry | ReadonlyMap<string, TemplateRegistry>,
     private readonly recipientExpander: RecipientExpander,
     @Inject(NOTIFICATION_REPOSITORY)
     private readonly repository: NotificationRepositoryPort,
@@ -82,7 +83,8 @@ export class ProcessNotificationEventHandler implements ICommandHandler<
     private readonly config?: Pick<
       NotificationConfig,
       'permissionExpansionTimeoutMs' | 'maxRecipients'
-    >,
+    > &
+      Partial<Pick<NotificationConfig, 'locales'>>,
   ) {}
 
   async execute(
@@ -107,12 +109,37 @@ export class ProcessNotificationEventHandler implements ICommandHandler<
     const createdAt = this.clock.now();
 
     for (const rule of matched) {
-      let plan;
+      let plan: ReturnType<typeof extractRuleExecutionPlan>;
       let rendered;
+      let content: Record<string, { title: string; body: string }> | undefined;
       let recipientUserIds: readonly string[];
       try {
         plan = extractRuleExecutionPlan(rule, envelope);
-        rendered = renderTemplate(this.templates, rule.template, plan.params);
+        const locales = this.config?.locales ?? [];
+        if (locales.length) {
+          const registries = this.templates as ReadonlyMap<
+            string,
+            TemplateRegistry
+          >;
+          content = Object.fromEntries(
+            locales.map((locale) => [
+              locale,
+              renderTemplate(
+                registries.get(locale)!,
+                rule.template,
+                plan.params,
+                envelope,
+              ),
+            ]),
+          );
+          rendered = content[locales[0]];
+        } else
+          rendered = renderTemplate(
+            this.templates as TemplateRegistry,
+            rule.template,
+            plan.params,
+            envelope,
+          );
         recipientUserIds = await this.recipientExpander.expand({
           explicitUserIds: plan.explicitUserIds,
           permissions: plan.permissions,
@@ -150,6 +177,7 @@ export class ProcessNotificationEventHandler implements ICommandHandler<
             template: rule.template,
             title: rendered.title,
             body: rendered.body,
+            ...(content ? { content } : {}),
             params: { ...plan.params },
             ...(plan.link !== undefined ? { link: plan.link } : {}),
             source: envelope.source,

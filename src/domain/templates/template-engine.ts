@@ -13,9 +13,7 @@ export class NotificationConfigError extends Error {
 }
 
 export type TemplateRenderErrorReason =
-  | 'unknown-template'
-  | 'missing-template-param'
-  | 'invalid-template-param';
+  'unknown-template' | 'missing-template-param' | 'invalid-template-param';
 
 export class TemplateRenderError extends Error {
   constructor(
@@ -32,6 +30,9 @@ export interface TemplateDefinition {
   readonly title: string;
   readonly body: string;
   readonly requiredParams: ReadonlySet<string>;
+  readonly select?: Readonly<
+    Record<string, { field: string; values: Readonly<Record<string, string>> }>
+  >;
 }
 
 export type TemplateRegistry = ReadonlyMap<string, TemplateDefinition>;
@@ -130,7 +131,11 @@ export function parseTemplates(raw: unknown): TemplateRegistry {
 
     const entryKeys = Object.keys(entry);
     for (const entryKey of entryKeys) {
-      if (entryKey !== 'title' && entryKey !== 'body') {
+      if (
+        entryKey !== 'title' &&
+        entryKey !== 'body' &&
+        entryKey !== 'select'
+      ) {
         throw new NotificationConfigError(
           `Template "${key}" has unsupported property "${entryKey}"`,
         );
@@ -153,11 +158,49 @@ export function parseTemplates(raw: unknown): TemplateRegistry {
     extractPlaceholders(title, `Template "${key}".title`, requiredParams);
     extractPlaceholders(body, `Template "${key}".body`, requiredParams);
 
+    let select:
+      | Record<string, { field: string; values: Record<string, string> }>
+      | undefined;
+    if (entry.select !== undefined) {
+      if (!isPlainObject(entry.select))
+        throw new NotificationConfigError(
+          `Template "${key}".select must be an object`,
+        );
+      select = Object.create(null) as Record<
+        string,
+        { field: string; values: Record<string, string> }
+      >;
+      for (const [param, spec] of Object.entries(entry.select)) {
+        if (
+          !requiredParams.has(param) ||
+          !isPlainObject(spec) ||
+          Object.keys(spec).some((k) => k !== 'field' && k !== 'values') ||
+          typeof spec.field !== 'string' ||
+          !/^data(?:\.[a-zA-Z_][a-zA-Z0-9_]*)+$/.test(spec.field) ||
+          spec.field.split('.').some((part) => UNSAFE_KEYS.has(part)) ||
+          !isPlainObject(spec.values) ||
+          Object.keys(spec.values).length === 0 ||
+          Object.entries(spec.values).some(
+            ([k, v]) =>
+              UNSAFE_KEYS.has(k) || !k || typeof v !== 'string' || !v.trim(),
+          )
+        )
+          throw new NotificationConfigError(
+            `Template "${key}" has invalid selector for "${param}"`,
+          );
+        select[param] = {
+          field: spec.field,
+          values: { ...spec.values } as Record<string, string>,
+        };
+      }
+    }
+
     registry.set(key, {
       key,
       title,
       body,
       requiredParams,
+      ...(select ? { select } : {}),
     });
   }
 
@@ -186,10 +229,32 @@ export function loadTemplatesFromFile(filePath: string): TemplateRegistry {
   return parseTemplates(parsed);
 }
 
+export function loadLocalizedTemplatesFromFile(
+  filePath: string,
+  locales: readonly string[],
+): ReadonlyMap<string, TemplateRegistry> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    throw new NotificationConfigError(
+      `Unable to read localized templates file at "${filePath}"`,
+    );
+  }
+  if (!isPlainObject(parsed))
+    throw new NotificationConfigError(
+      'Localized templates config must be an object',
+    );
+  return new Map(
+    locales.map((locale) => [locale, parseTemplates(parsed[locale])]),
+  );
+}
+
 export function renderTemplate(
   registry: TemplateRegistry,
   templateKey: string,
   params: Readonly<Record<string, unknown>>,
+  event?: { readonly data: unknown },
 ): RenderedTemplate {
   const definition = registry.get(templateKey);
   if (!definition) {
@@ -207,7 +272,20 @@ export function renderTemplate(
         `Missing required template parameter "${paramName}"`,
       );
     }
-    const rawValue = params[paramName];
+    let rawValue = params[paramName];
+    const selector = definition.select?.[paramName];
+    if (selector && event) {
+      let value: unknown = event.data;
+      for (const segment of selector.field.split('.').slice(1)) {
+        if (!isPlainObject(value) || !Object.hasOwn(value, segment)) {
+          value = undefined;
+          break;
+        }
+        value = value[segment];
+      }
+      if (typeof value === 'string' && Object.hasOwn(selector.values, value))
+        rawValue = selector.values[value];
+    }
     if (rawValue === undefined || rawValue === null) {
       throw new TemplateRenderError(
         'missing-template-param',
@@ -227,7 +305,10 @@ export function renderTemplate(
   }
 
   const replace = (text: string): string =>
-    text.replace(PLACEHOLDER_RE, (_match, key: string) => values.get(key) ?? '');
+    text.replace(
+      PLACEHOLDER_RE,
+      (_match, key: string) => values.get(key) ?? '',
+    );
 
   return {
     title: replace(definition.title),

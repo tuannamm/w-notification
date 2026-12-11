@@ -47,6 +47,7 @@ import {
 import {
   NotificationConfigError,
   loadTemplatesFromFile,
+  loadLocalizedTemplatesFromFile,
 } from './domain/templates/template-engine';
 import { NotificationStorage } from './infrastructure/persistence/mongoose/notification-persistence.entity';
 import { MongoNotificationRepository } from './infrastructure/persistence/mongoose/notification.repository';
@@ -68,8 +69,16 @@ export class AppModule {
     });
     const env = options.env ?? process.env;
     const cfg = resolveNotificationConfig(env);
-    const templates = loadTemplatesFromFile(cfg.templatesPath);
+    const localized = cfg.locales.length
+      ? loadLocalizedTemplatesFromFile(cfg.templatesPath, cfg.locales)
+      : undefined;
+    const templates = localized
+      ? localized.get(cfg.locales[0])!
+      : loadTemplatesFromFile(cfg.templatesPath);
     const rules = loadRulesFromFile(cfg.rulesPath, templates);
+    if (localized)
+      for (const registry of localized.values())
+        loadRulesFromFile(cfg.rulesPath, registry);
 
     if (hasPermissionRules(rules) && !cfg.authorizationService) {
       throw new NotificationConfigError(
@@ -128,7 +137,7 @@ export class AppModule {
         },
         {
           provide: NOTIFICATION_TEMPLATES,
-          useValue: templates,
+          useValue: localized ?? templates,
         },
         {
           provide: NOTIFICATION_RULES,

@@ -22,8 +22,14 @@ import * as amqp from 'amqplib';
 import type { Collection, Connection } from 'mongoose';
 import { firstValueFrom } from 'rxjs';
 import { getDatabaseConnectionToken } from '@lib-infrastructure/database';
-import { acquireTestInfra, type TestInfraScope } from '@lib-infrastructure/jest-preset/test-infra';
-import { startFakeJwks, type FakeJwks } from '@lib-infrastructure/keycloak/testing';
+import {
+  acquireTestInfra,
+  type TestInfraScope,
+} from '@lib-infrastructure/jest-preset/test-infra';
+import {
+  startFakeJwks,
+  type FakeJwks,
+} from '@lib-infrastructure/keycloak/testing';
 import { INBOX_COLLECTION } from '@lib-infrastructure/events';
 import type { Page } from '@lib-infrastructure/pagination';
 import {
@@ -32,9 +38,7 @@ import {
   type RmqEvent,
 } from '@lib-infrastructure/rabbitmq';
 import { AppModule } from '../src/app.module';
-import {
-  NOTIFICATION_REALTIME_PUBLISHER,
-} from '../src/bootstrap/tokens';
+import { NOTIFICATION_REALTIME_PUBLISHER } from '../src/bootstrap/tokens';
 import type {
   NotificationRealtimeEvent,
   NotificationView,
@@ -53,11 +57,7 @@ async function freePort(): Promise<number> {
 
 async function until<T>(
   fn: () =>
-    | Promise<T | false | null | undefined>
-    | T
-    | false
-    | null
-    | undefined,
+    Promise<T | false | null | undefined> | T | false | null | undefined,
   timeoutMs = 15_000,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -323,13 +323,37 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     writeFileSync(
       templatesPath,
       JSON.stringify({
-        'item.assigned': {
-          title: 'Item assigned',
-          body: 'Assigned {{itemTitle}} in {{groupName}}',
+        aa: {
+          'item.assigned': {
+            title: 'Item assigned',
+            body: 'Assigned {{itemTitle}} in {{groupName}}',
+            select: {
+              groupName: {
+                field: 'data.groupCode',
+                values: { INTERNAL: 'Core' },
+              },
+            },
+          },
+          'request.pending': {
+            title: 'Review needed',
+            body: 'Pending review: {{subjectLabel}}',
+          },
         },
-        'request.pending': {
-          title: 'Review needed',
-          body: 'Pending review: {{subjectLabel}}',
+        bb: {
+          'item.assigned': {
+            title: 'Assigned elsewhere',
+            body: 'Second {{itemTitle}} in {{groupName}}',
+            select: {
+              groupName: {
+                field: 'data.groupCode',
+                values: { INTERNAL: 'Translated group' },
+              },
+            },
+          },
+          'request.pending': {
+            title: 'Second review',
+            body: 'Second {{subjectLabel}}',
+          },
         },
       }),
     );
@@ -375,9 +399,14 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     const dockerJwks = new URL(auth.jwksUrl);
     dockerJwks.hostname = 'host.docker.internal';
     infra = await acquireTestInfra({
-      project: 'w-notification', suite: 'notification-integration',
+      project: 'w-notification',
+      suite: 'notification-integration',
       services: ['mongo', 'rabbitmq', 'centrifugo'],
-      centrifugo: { jwksUrl: dockerJwks.toString(), issuer: auth.issuer, audience },
+      centrifugo: {
+        jwksUrl: dockerJwks.toString(),
+        issuer: auth.issuer,
+        audience,
+      },
     });
     // Custom JWKS owns a private Centrifugo/Redis pair; no channel is shared across suites.
     channelPrefix = '#';
@@ -504,6 +533,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     process.env.RABBITMQ_DLQ = dlq;
     process.env.RABBITMQ_RETRY_DELAYS_MS = '200,400';
     process.env.NOTIFICATION_COLLECTION = collectionName;
+    process.env.NOTIFICATION_LOCALES = 'aa,bb';
     process.env.NOTIFICATION_TEMPLATES_PATH = templatesPath;
     process.env.NOTIFICATION_RULES_PATH = rulesPath;
     process.env.AUTHORIZATION_SERVICE = 'stub-authz';
@@ -567,12 +597,19 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
             await amqpChannel?.close().catch(() => undefined);
             await amqpConn?.close().catch(() => undefined);
           })(),
-          new Promise<void>((resolve) => { closeTimer = setTimeout(resolve, 2000); }),
+          new Promise<void>((resolve) => {
+            closeTimer = setTimeout(resolve, 2000);
+          }),
         ]);
-      } finally { clearTimeout(closeTimer); }
+      } finally {
+        clearTimeout(closeTimer);
+      }
     } finally {
-      try { await infra?.cleanup(); }
-      finally { await auth?.close(); }
+      try {
+        await infra?.cleanup();
+      } finally {
+        await auth?.close();
+      }
       if (tempDir) {
         rmSync(tempDir, { recursive: true, force: true });
       }
@@ -672,6 +709,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
         itemId: 'item-42',
         itemTitle: 'Ship realtime',
         groupName: 'Core',
+        groupCode: 'INTERNAL',
         assigneeId: userA,
       },
     };
@@ -686,6 +724,13 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
       template: 'item.assigned',
       title: 'Item assigned',
       body: 'Assigned Ship realtime in Core',
+      content: {
+        aa: { title: 'Item assigned', body: 'Assigned Ship realtime in Core' },
+        bb: {
+          title: 'Assigned elsewhere',
+          body: 'Second Ship realtime in Translated group',
+        },
+      },
       link: { type: 'item', id: 'item-42' },
       source: 'svc-source',
       sourceEventId: eventId,
@@ -706,6 +751,16 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
         userId: userA,
         title: 'Item assigned',
         body: 'Assigned Ship realtime in Core',
+        content: {
+          aa: {
+            title: 'Item assigned',
+            body: 'Assigned Ship realtime in Core',
+          },
+          bb: {
+            title: 'Assigned elsewhere',
+            body: 'Second Ship realtime in Translated group',
+          },
+        },
       },
     });
 
@@ -789,9 +844,9 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
 
     const dlqMsg = await until(() => amqpChannel!.get(dlq, { noAck: true }));
     expect(dlqMsg).toBeTruthy();
-    expect(await notificationsCol.countDocuments({ sourceEventId: badId })).toBe(
-      0,
-    );
+    expect(
+      await notificationsCol.countDocuments({ sourceEventId: badId }),
+    ).toBe(0);
     expect(
       await inboxCol.findOne({ _id: `w-notification:${badId}` as any }),
     ).toBeNull();
@@ -900,7 +955,8 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
       { exchange },
     );
     await until(
-      async () => (await notificationsCol.countDocuments({ userId: user2 })) === 1,
+      async () =>
+        (await notificationsCol.countDocuments({ userId: user2 })) === 1,
     );
 
     // 1. unreadCount
@@ -932,10 +988,16 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     // Cross-user markRead and delete -> 404
     await expect(
       rpc('notification.markRead', gatewayPayload(user2, { id: targetId })),
-    ).rejects.toMatchObject({ statusCode: 404, code: 'NOTIFICATION_NOT_FOUND' });
+    ).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'NOTIFICATION_NOT_FOUND',
+    });
     await expect(
       rpc('notification.delete', gatewayPayload(user2, { id: targetId })),
-    ).rejects.toMatchObject({ statusCode: 404, code: 'NOTIFICATION_NOT_FOUND' });
+    ).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'NOTIFICATION_NOT_FOUND',
+    });
 
     // 3. markRead -> emits 'read'
     const marked = await rpc<NotificationView>(
@@ -1073,7 +1135,9 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     expect(subA.error).toBeUndefined();
 
     const clientB = await openClientFor(userB);
-    const subInjected = await clientB.subscribe(`${channelPrefix}${injectedRecipient}`);
+    const subInjected = await clientB.subscribe(
+      `${channelPrefix}${injectedRecipient}`,
+    );
     expect(subInjected.error).toBeUndefined();
 
     // 2. Event fromField with "userA,userB" and actor=userB -> NonRetryableError (DLQ), 0 DB rows, 0 Centrifugo messages.

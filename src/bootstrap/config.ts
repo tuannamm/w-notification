@@ -11,6 +11,7 @@ export interface NotificationConfig {
   readonly registryUrl: string;
   readonly templatesPath: string;
   readonly rulesPath: string;
+  readonly locales: readonly string[];
   readonly authorizationService?: string;
   readonly permissionListPattern: string;
   /**
@@ -173,6 +174,19 @@ export function resolveNotificationConfig(
     registryUrl,
     templatesPath: required('NOTIFICATION_TEMPLATES_PATH'),
     rulesPath: required('NOTIFICATION_RULES_PATH'),
+    locales: check(() => {
+      const raw = readOptionalNonEmpty(env, 'NOTIFICATION_LOCALES');
+      if (!raw) return [];
+      const locales = raw.split(',').map((locale) => locale.trim());
+      if (
+        locales.some((locale) => !/^[a-zA-Z0-9_-]{1,35}$/.test(locale)) ||
+        new Set(locales).size !== locales.length
+      )
+        throw new NotificationConfigError(
+          'NOTIFICATION_LOCALES must contain unique locale identifiers',
+        );
+      return locales;
+    }),
     ...(authorizationService !== undefined ? { authorizationService } : {}),
     permissionListPattern: text(
       'PERMISSION_LIST_PATTERN',
