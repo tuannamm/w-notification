@@ -148,7 +148,6 @@ export class AppModule {
           inject: [NotificationStorage, UnitOfWork],
           useFactory: async (storage: NotificationStorage, uow: UnitOfWork) => {
             await storage.onModuleInit();
-            await storage.ensureIndexes();
             return new MongoNotificationRepository(storage, uow);
           },
         },

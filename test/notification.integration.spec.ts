@@ -25,7 +25,9 @@ import { getDatabaseConnectionToken } from '@lib-infrastructure/database';
 import {
   acquireTestInfra,
   type TestInfraScope,
+  createTestIndexes,
 } from '@lib-infrastructure/jest-preset/test-infra';
+import { NOTIFICATION_TEST_INDEXES } from './index-specs';
 import {
   startFakeJwks,
   type FakeJwks,
@@ -567,6 +569,10 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     realtimePublisher = notificationApp.get(NOTIFICATION_REALTIME_PUBLISHER);
     dbConn = notificationApp.get<Connection>(getDatabaseConnectionToken());
     notificationsCol = dbConn.db!.collection(collectionName);
+    await createTestIndexes(
+      dbConn,
+      NOTIFICATION_TEST_INDEXES.map((spec) => ({ ...spec, collection: collectionName })),
+    );
     inboxCol = dbConn.db!.collection(INBOX_COLLECTION);
   }, 150_000);
 
@@ -626,21 +632,7 @@ describe('w-notification integration (real Mongo rs0 + RabbitMQ + Redis + Centri
     await drainQueue(dlq);
   });
 
-  it('creates required indexes, registers 6 RPC patterns, and does not auto-bind event routing keys', async () => {
-    const indexes = await notificationsCol.indexes();
-    const indexKeys = indexes.map((i) => i.key);
-    expect(indexKeys).toEqual(
-      expect.arrayContaining([
-        { userId: 1, createdAt: -1, _id: -1 },
-        { userId: 1, readAt: 1, createdAt: -1, _id: -1 },
-        { sourceEventId: 1, userId: 1 },
-      ]),
-    );
-    const uniqueIdx = indexes.find(
-      (i) => i.name === 'notification_source_event_user_unique',
-    );
-    expect(uniqueIdx?.unique).toBe(true);
-
+  it('registers 6 RPC patterns and does not auto-bind event routing keys', async () => {
     const reg = registeredServices.find((s) => s.service === 'w-notification')!;
     expect(reg.patterns).toEqual(
       expect.arrayContaining([

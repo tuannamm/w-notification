@@ -6,20 +6,6 @@ import type { NotificationLink } from '../../../domain/models/notification';
   versionKey: false,
   autoIndex: false,
   bufferCommands: true,
-  indexes: [
-    {
-      fields: { userId: 1, createdAt: -1, _id: -1 },
-      options: { name: 'notification_user_created_at_desc' },
-    },
-    {
-      fields: { userId: 1, readAt: 1, createdAt: -1, _id: -1 },
-      options: { name: 'notification_user_read_at_created_at_desc' },
-    },
-    {
-      fields: { sourceEventId: 1, userId: 1 },
-      options: { name: 'notification_source_event_user_unique', unique: true },
-    },
-  ],
 })
 export class NotificationPersistenceEntity {
   @Field({ type: String, required: true }) _id!: string;
