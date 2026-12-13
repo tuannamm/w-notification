@@ -158,4 +158,271 @@ describe('template-engine', () => {
       );
     }
   });
+
+  describe('parameter format (date & plural)', () => {
+    it('formats ISO dates in UTC across styles and falls back safely on invalid/non-ISO dates', () => {
+      const registry = parseTemplates({
+        'due.ddmm': {
+          title: 'Due {{dueDate}}',
+          body: '{{dueDate}}',
+          format: { dueDate: { type: 'date', style: 'dd/MM' } },
+        },
+        'due.ddmmyyyy': {
+          title: 'Due',
+          body: '{{dueDate}}',
+          format: { dueDate: { type: 'date', style: 'dd/MM/yyyy' } },
+        },
+        'due.mmdd': {
+          title: 'Due',
+          body: '{{dueDate}}',
+          format: { dueDate: { type: 'date', style: 'MM/dd' } },
+        },
+        'due.mmddyyyy': {
+          title: 'Due',
+          body: '{{dueDate}}',
+          format: { dueDate: { type: 'date', style: 'MM/dd/yyyy' } },
+        },
+        'due.monthDay': {
+          title: 'Due',
+          body: '{{dueDate}}',
+          format: { dueDate: { type: 'date', style: 'monthDay', locale: 'en' } },
+        },
+        'due.short': {
+          title: 'Due',
+          body: '{{dueDate}}',
+          format: { dueDate: { type: 'date', style: 'short' } },
+        },
+        'due.medium': {
+          title: 'Due',
+          body: '{{dueDate}}',
+          format: { dueDate: { type: 'date', style: 'medium' } },
+        },
+      });
+
+      expect(
+        renderTemplate(registry, 'due.ddmm', { dueDate: '2026-12-15' }),
+      ).toEqual({ title: 'Due 15/12', body: '15/12' });
+      expect(
+        renderTemplate(registry, 'due.ddmm', {
+          dueDate: '2026-01-05T00:00:00.000Z',
+        }).body,
+      ).toBe('05/01');
+      expect(
+        renderTemplate(registry, 'due.ddmmyyyy', { dueDate: '2026-01-05' }).body,
+      ).toBe('05/01/2026');
+      expect(
+        renderTemplate(registry, 'due.mmdd', { dueDate: '2026-01-05' }).body,
+      ).toBe('01/05');
+      expect(
+        renderTemplate(registry, 'due.mmddyyyy', { dueDate: '2026-01-05' }).body,
+      ).toBe('01/05/2026');
+      expect(
+        renderTemplate(registry, 'due.monthDay', { dueDate: '2026-12-15' }).body,
+      ).toBe('Dec 15');
+      expect(
+        renderTemplate(registry, 'due.monthDay', { dueDate: '2026-01-05' }).body,
+      ).toBe('Jan 5');
+      expect(
+        renderTemplate(
+          registry,
+          'due.short',
+          { dueDate: '2026-12-15' },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('12/15/26');
+      expect(
+        renderTemplate(
+          registry,
+          'due.medium',
+          { dueDate: '2026-12-15' },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('Dec 15, 2026');
+
+      // Invalid/rollover calendar dates fall back to raw string
+      expect(
+        renderTemplate(registry, 'due.ddmm', { dueDate: '2026-02-30' }).body,
+      ).toBe('2026-02-30');
+      expect(
+        renderTemplate(registry, 'due.ddmm', { dueDate: 'not-a-date' }).body,
+      ).toBe('not-a-date');
+
+      // Non-string date param throws TemplateRenderError('invalid-template-param')
+      expect(() =>
+        renderTemplate(registry, 'due.ddmm', { dueDate: 12345 }),
+      ).toThrow(
+        expect.objectContaining({
+          name: 'TemplateRenderError',
+          reason: 'invalid-template-param',
+        }),
+      );
+    });
+
+    it('formats plural params using Intl.PluralRules and runtime locale fallback without double interpolation', () => {
+      const registry = parseTemplates({
+        'task.due_soon': {
+          title: 'Due: {{title}}',
+          body: '{{title}} in {{daysLeft}} ({{dueDate}})',
+          format: {
+            daysLeft: {
+              type: 'plural',
+              zero: 'today',
+              one: '{{value}} day',
+              other: '{{value}} days',
+            },
+            dueDate: {
+              type: 'date',
+              style: 'monthDay',
+            },
+          },
+        },
+      });
+
+      expect(
+        renderTemplate(
+          registry,
+          'task.due_soon',
+          { title: '{{daysLeft}}', daysLeft: 1, dueDate: '2026-12-15' },
+          undefined,
+          'en',
+        ),
+      ).toEqual({
+        title: 'Due: {{daysLeft}}',
+        body: '{{daysLeft}} in 1 day (Dec 15)',
+      });
+      expect(
+        renderTemplate(
+          registry,
+          'task.due_soon',
+          { title: 'Task', daysLeft: 2, dueDate: '2026-12-15' },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('Task in 2 days (Dec 15)');
+      expect(
+        renderTemplate(
+          registry,
+          'task.due_soon',
+          { title: 'Task', daysLeft: 3, dueDate: '2026-01-05' },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('Task in 3 days (Jan 5)');
+      expect(
+        renderTemplate(
+          registry,
+          'task.due_soon',
+          { title: 'Task', daysLeft: 0, dueDate: '2026-12-15' },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('Task in 0 days (Dec 15)');
+
+      expect(() =>
+        renderTemplate(registry, 'task.due_soon', {
+          title: 'Task',
+          daysLeft: '2',
+          dueDate: '2026-12-15',
+        }),
+      ).toThrow(
+        expect.objectContaining({
+          name: 'TemplateRenderError',
+          reason: 'invalid-template-param',
+        }),
+      );
+    });
+
+    it.each([
+      [
+        'format not an object',
+        { notice: { title: 'N', body: '{{d}}', format: [] } },
+      ],
+      [
+        'format param not in requiredParams',
+        {
+          notice: {
+            title: 'N',
+            body: 'Static',
+            format: { d: { type: 'date', style: 'dd/MM' } },
+          },
+        },
+      ],
+      [
+        'unknown format type',
+        {
+          notice: {
+            title: 'N',
+            body: '{{d}}',
+            format: { d: { type: 'currency' } },
+          },
+        },
+      ],
+      [
+        'invalid date style',
+        {
+          notice: {
+            title: 'N',
+            body: '{{d}}',
+            format: { d: { type: 'date', style: 'iso' } },
+          },
+        },
+      ],
+      [
+        'invalid date locale tag',
+        {
+          notice: {
+            title: 'N',
+            body: '{{d}}',
+            format: { d: { type: 'date', style: 'dd/MM', locale: 'en_US' } },
+          },
+        },
+      ],
+      [
+        'extra key in date format',
+        {
+          notice: {
+            title: 'N',
+            body: '{{d}}',
+            format: { d: { type: 'date', style: 'dd/MM', extra: 1 } },
+          },
+        },
+      ],
+      [
+        'missing other in plural format',
+        {
+          notice: {
+            title: 'N',
+            body: '{{n}}',
+            format: { n: { type: 'plural', one: '{{value}} day' } },
+          },
+        },
+      ],
+      [
+        'unknown placeholder in plural format',
+        {
+          notice: {
+            title: 'N',
+            body: '{{n}}',
+            format: { n: { type: 'plural', other: '{{bad}} days' } },
+          },
+        },
+      ],
+      [
+        'extra key in plural format',
+        {
+          notice: {
+            title: 'N',
+            body: '{{n}}',
+            format: {
+              n: { type: 'plural', other: '{{value}} days', extra: 'x' },
+            },
+          },
+        },
+      ],
+    ])('rejects invalid format config (%s)', (_label, raw) => {
+      expect(() => parseTemplates(raw)).toThrow(NotificationConfigError);
+    });
+  });
 });

@@ -28,6 +28,9 @@
       "path": "../lib-infrastructure/libs/core/tsconfig.lib.json"
     },
     {
+      "path": "../lib-infrastructure/libs/observability/tsconfig.lib.json"
+    },
+    {
       "path": "../lib-infrastructure/libs/keycloak/tsconfig.lib.json"
     },
     {

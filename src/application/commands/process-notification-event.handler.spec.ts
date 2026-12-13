@@ -351,4 +351,255 @@ describe('ProcessNotificationEventHandler', () => {
     await expect(promise).rejects.not.toBeInstanceOf(NonRetryableError);
     expect(repository.insertMany).not.toHaveBeenCalled();
   });
+
+  describe('task.due_soon localized notifications & recipients', () => {
+    function createDueSoonHarness(options?: { existingUsers?: string[] }) {
+      const viTemplates = parseTemplates({
+        'task.due_soon': {
+          title: 'Task sắp đến hạn',
+          body: '{{taskKey}} “{{title}}” còn {{daysLeft}} ngày đến hạn ({{dueDate}})',
+          format: {
+            dueDate: { type: 'date', style: 'dd/MM' },
+          },
+        },
+      });
+      const enTemplates = parseTemplates({
+        'task.due_soon': {
+          title: 'Task due soon',
+          body: '{{taskKey}} “{{title}}” is due in {{daysLeft}} ({{dueDate}})',
+          format: {
+            daysLeft: {
+              type: 'plural',
+              locale: 'en',
+              one: '{{value}} day',
+              other: '{{value}} days',
+            },
+            dueDate: { type: 'date', locale: 'en', style: 'monthDay' },
+          },
+        },
+      });
+      const dueSoonRules = parseRules(
+        [
+          {
+            event: 'task.due_soon',
+            version: 1,
+            recipients: [
+              {
+                fromField: 'data.assigneeId',
+                when: [{ field: 'data.assigneeId', exists: true }],
+              },
+              {
+                fromField: 'data.managerId',
+                when: [{ field: 'data.managerId', exists: true }],
+              },
+            ],
+            excludeActor: false,
+            template: 'task.due_soon',
+            params: {
+              taskKey: 'data.taskKey',
+              title: 'data.title',
+              dueDate: 'data.dueDate',
+              daysLeft: 'data.daysLeft',
+            },
+            link: { type: 'task', id: 'data.taskId' },
+          },
+        ],
+        viTemplates,
+      );
+
+      const inserted: Notification[] = [];
+      const published: unknown[] = [];
+      const repository: jest.Mocked<NotificationRepositoryPort> = {
+        findExistingUserIdsBySourceEvent: jest
+          .fn()
+          .mockResolvedValue(new Set(options?.existingUsers ?? [])),
+        insertMany: jest.fn(async (records) => {
+          inserted.push(...records);
+        }),
+        list: jest.fn(),
+        countUnread: jest.fn(),
+        markRead: jest.fn(),
+        markAllRead: jest.fn(),
+        deleteById: jest.fn(),
+        deleteAll: jest.fn(),
+      };
+      const realtime: jest.Mocked<NotificationRealtimePublisherPort> = {
+        publishToUser: jest.fn(),
+        publishBatch: jest.fn(async (items) => {
+          published.push(...items);
+        }),
+      };
+      const afterCommitCbs: Array<() => void | Promise<void>> = [];
+      const uow = {
+        run: jest.fn(async <T>(fn: () => Promise<T>): Promise<T> => {
+          const res = await fn();
+          for (const cb of afterCommitCbs) {
+            await cb();
+          }
+          return res;
+        }),
+        afterCommit: jest.fn((cb: () => void | Promise<void>) => {
+          afterCommitCbs.push(cb);
+        }),
+      };
+      const config = {
+        permissionExpansionTimeoutMs: 20_000,
+        maxRecipients: 5_000,
+        locales: ['vi', 'en'],
+      };
+      let seq = 0;
+      const handler = new ProcessNotificationEventHandler(
+        dueSoonRules,
+        new Map([
+          ['vi', viTemplates],
+          ['en', enTemplates],
+        ]),
+        new RecipientExpander(undefined, config),
+        repository,
+        realtime,
+        uow as any,
+        { now: () => new Date('2026-12-13T01:00:00.000Z') },
+        { next: () => `due-notif-${++seq}` },
+        config,
+      );
+      return { handler, inserted, published, repository, realtime };
+    }
+
+    function makeDueSoonEnvelope(
+      dataOverrides: Record<string, unknown> = {},
+      envelopeOverrides: Partial<ConsumedEnvelope<Record<string, unknown>>> = {},
+    ): ConsumedEnvelope<Record<string, unknown>> {
+      return {
+        id: 'evt-due-1',
+        type: 'task',
+        action: 'due_soon',
+        version: 1,
+        source: 'w-resource-management',
+        occurredAt: '2026-12-13T01:00:00.000Z',
+        correlationId: 'corr-due-1',
+        actor: { type: 'system', id: 'w-resource-management' },
+        data: {
+          taskId: 'task-12',
+          taskKey: 'PRJ-12',
+          title: 'Hoàn thiện API',
+          projectId: 'proj-1',
+          projectName: 'Alpha',
+          dueDate: '2026-12-15',
+          daysLeft: 2,
+          assigneeId: 'u-assignee',
+          managerId: 'u-pm',
+          ...dataOverrides,
+        },
+        ...envelopeOverrides,
+      };
+    }
+
+    it('notifies both assignee and project manager with localized vi/en content and task link', async () => {
+      const { handler, inserted, published } = createDueSoonHarness();
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(makeDueSoonEnvelope()),
+      );
+
+      expect(res).toEqual({ createdCount: 2 });
+      expect(inserted.map((n) => n.userId)).toEqual(['u-assignee', 'u-pm']);
+      const expectedContent = {
+        vi: {
+          title: 'Task sắp đến hạn',
+          body: 'PRJ-12 “Hoàn thiện API” còn 2 ngày đến hạn (15/12)',
+        },
+        en: {
+          title: 'Task due soon',
+          body: 'PRJ-12 “Hoàn thiện API” is due in 2 days (Dec 15)',
+        },
+      };
+      for (const record of inserted) {
+        expect(record.snapshot()).toMatchObject({
+          template: 'task.due_soon',
+          title: expectedContent.vi.title,
+          body: expectedContent.vi.body,
+          content: expectedContent,
+          link: { type: 'task', id: 'task-12' },
+        });
+      }
+      expect(published).toHaveLength(2);
+    });
+
+    it('notifies only PM when assigneeId is null and formats singular day in en', async () => {
+      const { handler, inserted, published } = createDueSoonHarness();
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(
+          makeDueSoonEnvelope({ assigneeId: null, daysLeft: 1 }),
+        ),
+      );
+
+      expect(res).toEqual({ createdCount: 1 });
+      expect(inserted).toHaveLength(1);
+      expect(inserted[0].userId).toBe('u-pm');
+      expect(inserted[0].snapshot().content).toEqual({
+        vi: {
+          title: 'Task sắp đến hạn',
+          body: 'PRJ-12 “Hoàn thiện API” còn 1 ngày đến hạn (15/12)',
+        },
+        en: {
+          title: 'Task due soon',
+          body: 'PRJ-12 “Hoàn thiện API” is due in 1 day (Dec 15)',
+        },
+      });
+      expect(published).toHaveLength(1);
+    });
+
+    it('deduplicates when assignee and PM are the same user', async () => {
+      const { handler, inserted, published } = createDueSoonHarness();
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(
+          makeDueSoonEnvelope({ assigneeId: 'u-pm', managerId: 'u-pm' }),
+        ),
+      );
+
+      expect(res).toEqual({ createdCount: 1 });
+      expect(inserted.map((n) => n.userId)).toEqual(['u-pm']);
+      expect(published).toHaveLength(1);
+    });
+
+    it('produces zero notifications when both assigneeId and managerId are null', async () => {
+      const { handler, repository, realtime } = createDueSoonHarness();
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(
+          makeDueSoonEnvelope({ assigneeId: null, managerId: null }),
+        ),
+      );
+
+      expect(res).toEqual({ createdCount: 0 });
+      expect(repository.insertMany).not.toHaveBeenCalled();
+      expect(realtime.publishBatch).not.toHaveBeenCalled();
+    });
+
+    it('retains user recipients when excludeActor is false even if actor matches recipient', async () => {
+      const { handler, inserted } = createDueSoonHarness();
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(
+          makeDueSoonEnvelope(
+            { assigneeId: 'u-pm', managerId: 'u-pm' },
+            { actor: { type: 'user', id: 'u-pm' } },
+          ),
+        ),
+      );
+
+      expect(res).toEqual({ createdCount: 1 });
+      expect(inserted.map((n) => n.userId)).toEqual(['u-pm']);
+    });
+
+    it('skips redelivered recipients already recorded for sourceEventId', async () => {
+      const { handler, inserted, published } = createDueSoonHarness({
+        existingUsers: ['u-assignee', 'u-pm'],
+      });
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(makeDueSoonEnvelope()),
+      );
+
+      expect(res).toEqual({ createdCount: 0 });
+      expect(inserted).toHaveLength(0);
+      expect(published).toHaveLength(0);
+    });
+  });
 });

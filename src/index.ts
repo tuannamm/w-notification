@@ -5,7 +5,12 @@ export {
   parseTemplates,
   renderTemplate,
   type RenderedTemplate,
+  type TemplateDateFormat,
+  type TemplateDateStyle,
   type TemplateDefinition,
+  type TemplateParamFormat,
+  type TemplatePluralCategory,
+  type TemplatePluralFormat,
   type TemplateRegistry,
   type TemplateRenderErrorReason,
 } from './domain/templates/template-engine';

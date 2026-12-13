@@ -424,4 +424,97 @@ describe('rule-engine', () => {
       );
     },
   );
+
+  it('extracts nullable conditional recipients (assigneeId + managerId) and rejects non-null invalid ids', () => {
+    const dueSoonTemplates = parseTemplates({
+      'task.due_soon': {
+        title: 'Due soon',
+        body: '{{taskKey}} {{title}} {{daysLeft}} {{dueDate}}',
+      },
+    });
+    const [dueSoonRule] = parseRules(
+      [
+        {
+          event: 'task.due_soon',
+          version: 1,
+          recipients: [
+            {
+              fromField: 'data.assigneeId',
+              when: [{ field: 'data.assigneeId', exists: true }],
+            },
+            {
+              fromField: 'data.managerId',
+              when: [{ field: 'data.managerId', exists: true }],
+            },
+          ],
+          excludeActor: false,
+          template: 'task.due_soon',
+          params: {
+            taskKey: 'data.taskKey',
+            title: 'data.title',
+            dueDate: 'data.dueDate',
+            daysLeft: 'data.daysLeft',
+          },
+          link: { type: 'task', id: 'data.taskId' },
+        },
+      ],
+      dueSoonTemplates,
+    );
+
+    const baseData = {
+      taskId: 't-1',
+      taskKey: 'PRJ-12',
+      title: 'Finish API',
+      projectId: 'p-1',
+      projectName: 'Core',
+      dueDate: '2026-12-15',
+      daysLeft: 2,
+    };
+    const makeDueSoonEnvelope = (
+      assigneeId: unknown,
+      managerId: unknown,
+    ): RuleEvaluationEnvelope => ({
+      type: 'task',
+      action: 'due_soon',
+      version: 1,
+      actor: { type: 'system', id: 'w-resource-management' },
+      data: { ...baseData, assigneeId, managerId },
+    });
+
+    const both = extractRuleExecutionPlan(
+      dueSoonRule,
+      makeDueSoonEnvelope('u-dev', 'u-pm'),
+    );
+    expect(both.explicitUserIds).toEqual(['u-dev', 'u-pm']);
+    expect(both.link).toEqual({ type: 'task', id: 't-1' });
+
+    expect(
+      extractRuleExecutionPlan(dueSoonRule, makeDueSoonEnvelope(null, 'u-pm'))
+        .explicitUserIds,
+    ).toEqual(['u-pm']);
+    expect(
+      extractRuleExecutionPlan(dueSoonRule, makeDueSoonEnvelope('u-dev', null))
+        .explicitUserIds,
+    ).toEqual(['u-dev']);
+    expect(
+      extractRuleExecutionPlan(dueSoonRule, makeDueSoonEnvelope(null, null))
+        .explicitUserIds,
+    ).toEqual([]);
+    expect(
+      extractRuleExecutionPlan(dueSoonRule, makeDueSoonEnvelope('u-pm', 'u-pm'))
+        .explicitUserIds,
+    ).toEqual(['u-pm', 'u-pm']);
+
+    expect(() =>
+      extractRuleExecutionPlan(
+        dueSoonRule,
+        makeDueSoonEnvelope('u-bad,inject', 'u-pm'),
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        name: 'RuleFieldError',
+        reason: 'invalid-recipient-field',
+      }),
+    );
+  });
 });

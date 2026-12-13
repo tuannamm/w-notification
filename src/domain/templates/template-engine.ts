@@ -25,6 +25,42 @@ export class TemplateRenderError extends Error {
   }
 }
 
+export type TemplateDateStyle =
+  | 'dd/MM'
+  | 'dd/MM/yyyy'
+  | 'MM/dd'
+  | 'MM/dd/yyyy'
+  | 'monthDay'
+  | 'short'
+  | 'medium';
+
+export interface TemplateDateFormat {
+  readonly type: 'date';
+  readonly style: TemplateDateStyle;
+  readonly locale?: string;
+}
+
+export type TemplatePluralCategory =
+  | 'zero'
+  | 'one'
+  | 'two'
+  | 'few'
+  | 'many'
+  | 'other';
+
+export interface TemplatePluralFormat {
+  readonly type: 'plural';
+  readonly locale?: string;
+  readonly zero?: string;
+  readonly one?: string;
+  readonly two?: string;
+  readonly few?: string;
+  readonly many?: string;
+  readonly other: string;
+}
+
+export type TemplateParamFormat = TemplateDateFormat | TemplatePluralFormat;
+
 export interface TemplateDefinition {
   readonly key: string;
   readonly title: string;
@@ -33,6 +69,7 @@ export interface TemplateDefinition {
   readonly select?: Readonly<
     Record<string, { field: string; values: Readonly<Record<string, string>> }>
   >;
+  readonly format?: Readonly<Record<string, TemplateParamFormat>>;
 }
 
 export type TemplateRegistry = ReadonlyMap<string, TemplateDefinition>;
@@ -42,6 +79,31 @@ export interface RenderedTemplate {
   readonly body: string;
 }
 
+const ALLOWED_DATE_STYLES = new Set<TemplateDateStyle>([
+  'dd/MM',
+  'dd/MM/yyyy',
+  'MM/dd',
+  'MM/dd/yyyy',
+  'monthDay',
+  'short',
+  'medium',
+]);
+const ALLOWED_DATE_FORMAT_KEYS = new Set(['type', 'style', 'locale']);
+const PLURAL_CATEGORIES: readonly TemplatePluralCategory[] = [
+  'zero',
+  'one',
+  'two',
+  'few',
+  'many',
+  'other',
+];
+const ALLOWED_PLURAL_FORMAT_KEYS = new Set([
+  'type',
+  'locale',
+  ...PLURAL_CATEGORIES,
+]);
+const LOCALE_TAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
     value !== null &&
@@ -50,6 +112,221 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     (Object.getPrototypeOf(value) === Object.prototype ||
       Object.getPrototypeOf(value) === null)
   );
+}
+
+function validateFormatLocale(
+  rawLocale: unknown,
+  location: string,
+): string | undefined {
+  if (rawLocale === undefined) {
+    return undefined;
+  }
+  if (typeof rawLocale !== 'string' || !LOCALE_TAG_RE.test(rawLocale)) {
+    throw new NotificationConfigError(
+      `${location} has invalid locale "${String(rawLocale)}"`,
+    );
+  }
+  try {
+    new Intl.DateTimeFormat(rawLocale);
+    new Intl.PluralRules(rawLocale);
+  } catch {
+    throw new NotificationConfigError(
+      `${location} has unsupported locale "${rawLocale}"`,
+    );
+  }
+  return rawLocale;
+}
+
+function parseTemplateParamFormat(
+  spec: unknown,
+  location: string,
+): TemplateParamFormat {
+  if (!isPlainObject(spec)) {
+    throw new NotificationConfigError(`${location} must be an object`);
+  }
+
+  if (spec.type === 'date') {
+    for (const k of Object.keys(spec)) {
+      if (!ALLOWED_DATE_FORMAT_KEYS.has(k)) {
+        throw new NotificationConfigError(
+          `${location} has unsupported property "${k}"`,
+        );
+      }
+    }
+    if (
+      typeof spec.style !== 'string' ||
+      !ALLOWED_DATE_STYLES.has(spec.style as TemplateDateStyle)
+    ) {
+      throw new NotificationConfigError(
+        `${location} has invalid date style "${String(spec.style)}"`,
+      );
+    }
+    const locale = validateFormatLocale(spec.locale, `${location}.locale`);
+    return {
+      type: 'date',
+      style: spec.style as TemplateDateStyle,
+      ...(locale !== undefined ? { locale } : {}),
+    };
+  }
+
+  if (spec.type === 'plural') {
+    for (const k of Object.keys(spec)) {
+      if (!ALLOWED_PLURAL_FORMAT_KEYS.has(k)) {
+        throw new NotificationConfigError(
+          `${location} has unsupported property "${k}"`,
+        );
+      }
+    }
+    if (typeof spec.other !== 'string' || spec.other.trim().length === 0) {
+      throw new NotificationConfigError(
+        `${location} must define a non-empty string "other" form`,
+      );
+    }
+    const locale = validateFormatLocale(spec.locale, `${location}.locale`);
+    const forms: Partial<Record<TemplatePluralCategory, string>> = {};
+    for (const category of PLURAL_CATEGORIES) {
+      const form = spec[category];
+      if (form === undefined) continue;
+      if (typeof form !== 'string' || form.trim().length === 0) {
+        throw new NotificationConfigError(
+          `${location}.${category} must be a non-empty string`,
+        );
+      }
+      const placeholders = new Set<string>();
+      extractPlaceholders(form, `${location}.${category}`, placeholders);
+      for (const placeholder of placeholders) {
+        if (placeholder !== 'value') {
+          throw new NotificationConfigError(
+            `${location}.${category} may only reference "{{value}}" placeholder`,
+          );
+        }
+      }
+      forms[category] = form;
+    }
+    return {
+      type: 'plural',
+      ...(locale !== undefined ? { locale } : {}),
+      ...forms,
+      other: forms.other!,
+    };
+  }
+
+  throw new NotificationConfigError(
+    `${location} has unsupported format type "${String(spec.type)}"`,
+  );
+}
+
+function parseIsoCalendarOrDateTime(raw: string): Date | null {
+  const calendarMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (calendarMatch) {
+    const year = Number(calendarMatch[1]);
+    const month = Number(calendarMatch[2]);
+    const day = Number(calendarMatch[3]);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (
+      date.getUTCFullYear() === year &&
+      date.getUTCMonth() === month - 1 &&
+      date.getUTCDate() === day
+    ) {
+      return date;
+    }
+    return null;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+    const date = new Date(raw);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  return null;
+}
+
+function resolveEffectiveLocale(rawLocale?: string): string {
+  const candidate = rawLocale?.trim().replaceAll('_', '-');
+  return candidate && candidate.length > 0 ? candidate : 'en';
+}
+
+function formatWithLocaleFallback<T>(
+  locale: string,
+  formatter: (loc: string) => T,
+): T {
+  try {
+    return formatter(locale);
+  } catch {
+    return formatter('en');
+  }
+}
+
+function formatParamValue(
+  paramName: string,
+  rawValue: unknown,
+  spec: TemplateParamFormat,
+  runtimeLocale?: string,
+): string {
+  const effectiveLocale = resolveEffectiveLocale(spec.locale ?? runtimeLocale);
+
+  if (spec.type === 'date') {
+    if (typeof rawValue !== 'string') {
+      throw new TemplateRenderError(
+        'invalid-template-param',
+        `Template parameter "${paramName}" must be a string date`,
+      );
+    }
+    const parsed = parseIsoCalendarOrDateTime(rawValue);
+    if (!parsed) {
+      return rawValue;
+    }
+
+    const dd = String(parsed.getUTCDate()).padStart(2, '0');
+    const mm = String(parsed.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = String(parsed.getUTCFullYear()).padStart(4, '0');
+
+    switch (spec.style) {
+      case 'dd/MM':
+        return `${dd}/${mm}`;
+      case 'dd/MM/yyyy':
+        return `${dd}/${mm}/${yyyy}`;
+      case 'MM/dd':
+        return `${mm}/${dd}`;
+      case 'MM/dd/yyyy':
+        return `${mm}/${dd}/${yyyy}`;
+      case 'monthDay':
+        return formatWithLocaleFallback(effectiveLocale, (loc) =>
+          new Intl.DateTimeFormat(loc, {
+            month: 'short',
+            day: 'numeric',
+            timeZone: 'UTC',
+          }).format(parsed),
+        );
+      case 'short':
+        return formatWithLocaleFallback(effectiveLocale, (loc) =>
+          new Intl.DateTimeFormat(loc, {
+            dateStyle: 'short',
+            timeZone: 'UTC',
+          }).format(parsed),
+        );
+      case 'medium':
+        return formatWithLocaleFallback(effectiveLocale, (loc) =>
+          new Intl.DateTimeFormat(loc, {
+            dateStyle: 'medium',
+            timeZone: 'UTC',
+          }).format(parsed),
+        );
+    }
+  }
+
+  if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
+    throw new TemplateRenderError(
+      'invalid-template-param',
+      `Template parameter "${paramName}" must be a finite number`,
+    );
+  }
+
+  const category = formatWithLocaleFallback(effectiveLocale, (loc) =>
+    new Intl.PluralRules(loc).select(rawValue),
+  ) as TemplatePluralCategory;
+  const pattern = spec[category] ?? spec.other;
+  return pattern.replace(/\{\{value\}\}/g, () => String(rawValue));
 }
 
 function extractPlaceholders(
@@ -134,7 +411,8 @@ export function parseTemplates(raw: unknown): TemplateRegistry {
       if (
         entryKey !== 'title' &&
         entryKey !== 'body' &&
-        entryKey !== 'select'
+        entryKey !== 'select' &&
+        entryKey !== 'format'
       ) {
         throw new NotificationConfigError(
           `Template "${key}" has unsupported property "${entryKey}"`,
@@ -195,12 +473,34 @@ export function parseTemplates(raw: unknown): TemplateRegistry {
       }
     }
 
+    let format: Record<string, TemplateParamFormat> | undefined;
+    if (entry.format !== undefined) {
+      if (!isPlainObject(entry.format)) {
+        throw new NotificationConfigError(
+          `Template "${key}".format must be an object`,
+        );
+      }
+      format = Object.create(null) as Record<string, TemplateParamFormat>;
+      for (const [param, spec] of Object.entries(entry.format)) {
+        if (!requiredParams.has(param) || UNSAFE_KEYS.has(param)) {
+          throw new NotificationConfigError(
+            `Template "${key}" has invalid format for "${param}"`,
+          );
+        }
+        format[param] = parseTemplateParamFormat(
+          spec,
+          `Template "${key}".format.${param}`,
+        );
+      }
+    }
+
     registry.set(key, {
       key,
       title,
       body,
       requiredParams,
       ...(select ? { select } : {}),
+      ...(format ? { format } : {}),
     });
   }
 
@@ -255,6 +555,7 @@ export function renderTemplate(
   templateKey: string,
   params: Readonly<Record<string, unknown>>,
   event?: { readonly data: unknown },
+  locale?: string,
 ): RenderedTemplate {
   const definition = registry.get(templateKey);
   if (!definition) {
@@ -292,7 +593,13 @@ export function renderTemplate(
         `Missing required template parameter "${paramName}"`,
       );
     }
-    if (typeof rawValue === 'string') {
+    const formatSpec = definition.format?.[paramName];
+    if (formatSpec) {
+      values.set(
+        paramName,
+        formatParamValue(paramName, rawValue, formatSpec, locale),
+      );
+    } else if (typeof rawValue === 'string') {
       values.set(paramName, rawValue);
     } else if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
       values.set(paramName, String(rawValue));

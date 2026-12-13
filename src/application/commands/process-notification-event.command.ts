@@ -129,6 +129,7 @@ export class ProcessNotificationEventHandler implements ICommandHandler<
                 rule.template,
                 plan.params,
                 envelope,
+                locale,
               ),
             ]),
           );
