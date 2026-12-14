@@ -602,4 +602,319 @@ describe('ProcessNotificationEventHandler', () => {
       expect(published).toHaveLength(0);
     });
   });
+
+  describe('export.completed and export.failed notifications', () => {
+    function createExportHarness(options?: { existingUsers?: string[] }) {
+      const viTemplates = parseTemplates({
+        'export.completed': {
+          title: 'Xuất dữ liệu hoàn tất',
+          body: 'Tệp {{fileName}} ({{rowCount}} dòng) đã sẵn sàng để tải xuống',
+        },
+        'export.failed': {
+          title: 'Xuất dữ liệu thất bại',
+          body: 'Không thể xuất dữ liệu {{type}} ({{format}}): {{errorCode}}',
+          select: {
+            errorCode: {
+              field: 'data.errorCode',
+              values: {
+                FORBIDDEN: 'Bạn không có quyền xuất dữ liệu này.',
+                EXPORT_TOO_LARGE: 'Dữ liệu xuất vượt quá giới hạn dung lượng hoặc số dòng.',
+                SOURCE_UNAVAILABLE: 'Nguồn dữ liệu tạm thời không khả dụng; vui lòng thử lại sau.',
+                EXPORT_FAILED: 'Đã xảy ra lỗi khi tạo tệp xuất.',
+              },
+            },
+          },
+        },
+      });
+      const enTemplates = parseTemplates({
+        'export.completed': {
+          title: 'Export ready',
+          body: 'File {{fileName}} ({{rowCount}}) is ready to download',
+          format: {
+            rowCount: {
+              type: 'plural',
+              locale: 'en',
+              one: '{{value}} row',
+              other: '{{value}} rows',
+            },
+          },
+        },
+        'export.failed': {
+          title: 'Export failed',
+          body: 'Could not export {{type}} ({{format}}): {{errorCode}}',
+          select: {
+            errorCode: {
+              field: 'data.errorCode',
+              values: {
+                FORBIDDEN: 'You do not have permission to export this data.',
+                EXPORT_TOO_LARGE: 'The export exceeds the maximum size or row limit.',
+                SOURCE_UNAVAILABLE: 'The data source is temporarily unavailable; please try again later.',
+                EXPORT_FAILED: 'An error occurred while generating the export file.',
+              },
+            },
+          },
+        },
+      });
+      const exportRules = parseRules(
+        [
+          {
+            event: 'export.completed',
+            version: 1,
+            recipients: [{ fromField: 'data.requestedBy' }],
+            excludeActor: false,
+            template: 'export.completed',
+            params: {
+              exportId: 'data.exportId',
+              type: 'data.type',
+              format: 'data.format',
+              rowCount: 'data.rowCount',
+              fileName: 'data.fileName',
+            },
+            link: { type: 'export', id: 'data.exportId' },
+          },
+          {
+            event: 'export.failed',
+            version: 1,
+            recipients: [{ fromField: 'data.requestedBy' }],
+            excludeActor: false,
+            template: 'export.failed',
+            params: {
+              exportId: 'data.exportId',
+              type: 'data.type',
+              format: 'data.format',
+              errorCode: 'data.errorCode',
+            },
+            link: { type: 'export', id: 'data.exportId' },
+          },
+        ],
+        viTemplates,
+      );
+
+      const inserted: Notification[] = [];
+      const published: Array<{ userId: string; event: unknown }> = [];
+      const repository: jest.Mocked<NotificationRepositoryPort> = {
+        findExistingUserIdsBySourceEvent: jest
+          .fn()
+          .mockResolvedValue(new Set(options?.existingUsers ?? [])),
+        insertMany: jest.fn(async (records) => {
+          inserted.push(...records);
+        }),
+        list: jest.fn(),
+        countUnread: jest.fn(),
+        markRead: jest.fn(),
+        markAllRead: jest.fn(),
+        deleteById: jest.fn(),
+        deleteAll: jest.fn(),
+      };
+      const realtime: jest.Mocked<NotificationRealtimePublisherPort> = {
+        publishToUser: jest.fn(),
+        publishBatch: jest.fn(async (items) => {
+          published.push(...(items as Array<{ userId: string; event: unknown }>));
+        }),
+      };
+      const afterCommitCbs: Array<() => void | Promise<void>> = [];
+      const uow = {
+        run: jest.fn(async <T>(fn: () => Promise<T>): Promise<T> => {
+          const res = await fn();
+          for (const cb of afterCommitCbs) {
+            await cb();
+          }
+          return res;
+        }),
+        afterCommit: jest.fn((cb: () => void | Promise<void>) => {
+          afterCommitCbs.push(cb);
+        }),
+      };
+      const config = {
+        permissionExpansionTimeoutMs: 20_000,
+        maxRecipients: 5_000,
+        locales: ['vi', 'en'],
+      };
+      let seq = 0;
+      const handler = new ProcessNotificationEventHandler(
+        exportRules,
+        new Map([
+          ['vi', viTemplates],
+          ['en', enTemplates],
+        ]),
+        new RecipientExpander(undefined, config),
+        repository,
+        realtime,
+        uow as any,
+        { now: () => new Date('2026-12-14T12:00:00.000Z') },
+        { next: () => `dx-notif-${++seq}` },
+        config,
+      );
+      return { handler, inserted, published, repository, realtime };
+    }
+
+    it('delivers exportId, type, format, fileName and export link in both persisted and realtime export.completed notifications', async () => {
+      const { handler, inserted, published } = createExportHarness();
+      const envelope: ConsumedEnvelope<Record<string, unknown>> = {
+        id: 'dx-evt-export-1',
+        type: 'export',
+        action: 'completed',
+        version: 1,
+        source: 'w-data-export',
+        occurredAt: '2026-12-14T12:00:00.000Z',
+        correlationId: 'dx-export-1',
+        actor: { type: 'user', id: 'dx-user-1' },
+        data: {
+          exportId: 'dx-export-1',
+          type: 'project-tasks',
+          format: 'xlsx',
+          rowCount: 1,
+          fileName: 'dx-project-tasks-20261214-1200.xlsx',
+          requestedBy: 'dx-user-1',
+        },
+      };
+
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(envelope),
+      );
+
+      expect(res).toEqual({ createdCount: 1 });
+      const expectedParams = {
+        exportId: 'dx-export-1',
+        type: 'project-tasks',
+        format: 'xlsx',
+        rowCount: 1,
+        fileName: 'dx-project-tasks-20261214-1200.xlsx',
+      };
+      const expectedContent = {
+        vi: {
+          title: 'Xuất dữ liệu hoàn tất',
+          body: 'Tệp dx-project-tasks-20261214-1200.xlsx (1 dòng) đã sẵn sàng để tải xuống',
+        },
+        en: {
+          title: 'Export ready',
+          body: 'File dx-project-tasks-20261214-1200.xlsx (1 row) is ready to download',
+        },
+      };
+
+      expect(inserted).toHaveLength(1);
+      expect(inserted[0].snapshot()).toMatchObject({
+        userId: 'dx-user-1',
+        template: 'export.completed',
+        title: expectedContent.vi.title,
+        body: expectedContent.vi.body,
+        content: expectedContent,
+        params: expectedParams,
+        link: { type: 'export', id: 'dx-export-1' },
+      });
+
+      expect(published).toEqual([
+        {
+          userId: 'dx-user-1',
+          event: {
+            kind: 'created',
+            notification: expect.objectContaining({
+              id: 'dx-notif-1',
+              userId: 'dx-user-1',
+              template: 'export.completed',
+              content: expectedContent,
+              params: expectedParams,
+              link: { type: 'export', id: 'dx-export-1' },
+            }),
+          },
+        },
+      ]);
+    });
+
+    it('delivers exportId, type, format, raw errorCode and localized failure message in persisted and realtime export.failed notifications', async () => {
+      const { handler, inserted, published } = createExportHarness();
+      const envelope: ConsumedEnvelope<Record<string, unknown>> = {
+        id: 'dx-evt-export-2',
+        type: 'export',
+        action: 'failed',
+        version: 1,
+        source: 'w-data-export',
+        occurredAt: '2026-12-14T12:01:00.000Z',
+        correlationId: 'dx-export-2',
+        actor: { type: 'user', id: 'dx-user-1' },
+        data: {
+          exportId: 'dx-export-2',
+          type: 'project-tasks',
+          format: 'csv',
+          errorCode: 'EXPORT_TOO_LARGE',
+          requestedBy: 'dx-user-1',
+        },
+      };
+
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand(envelope),
+      );
+
+      expect(res).toEqual({ createdCount: 1 });
+      const expectedParams = {
+        exportId: 'dx-export-2',
+        type: 'project-tasks',
+        format: 'csv',
+        errorCode: 'EXPORT_TOO_LARGE',
+      };
+      const expectedContent = {
+        vi: {
+          title: 'Xuất dữ liệu thất bại',
+          body: 'Không thể xuất dữ liệu project-tasks (csv): Dữ liệu xuất vượt quá giới hạn dung lượng hoặc số dòng.',
+        },
+        en: {
+          title: 'Export failed',
+          body: 'Could not export project-tasks (csv): The export exceeds the maximum size or row limit.',
+        },
+      };
+
+      expect(inserted).toHaveLength(1);
+      expect(inserted[0].snapshot()).toMatchObject({
+        userId: 'dx-user-1',
+        template: 'export.failed',
+        content: expectedContent,
+        params: expectedParams,
+        link: { type: 'export', id: 'dx-export-2' },
+      });
+      expect(published).toEqual([
+        {
+          userId: 'dx-user-1',
+          event: {
+            kind: 'created',
+            notification: expect.objectContaining({
+              template: 'export.failed',
+              content: expectedContent,
+              params: expectedParams,
+              link: { type: 'export', id: 'dx-export-2' },
+            }),
+          },
+        },
+      ]);
+    });
+
+    it('skips redelivered export.completed notifications already recorded for sourceEventId', async () => {
+      const { handler, inserted, published } = createExportHarness({
+        existingUsers: ['dx-user-1'],
+      });
+      const res = await handler.execute(
+        new ProcessNotificationEventCommand({
+          id: 'dx-evt-export-1',
+          type: 'export',
+          action: 'completed',
+          version: 1,
+          source: 'w-data-export',
+          occurredAt: '2026-12-14T12:00:00.000Z',
+          correlationId: 'dx-export-1',
+          actor: { type: 'user', id: 'dx-user-1' },
+          data: {
+            exportId: 'dx-export-1',
+            type: 'projects',
+            format: 'csv',
+            rowCount: 3,
+            fileName: 'dx-projects-20261214-1200.csv',
+            requestedBy: 'dx-user-1',
+          },
+        }),
+      );
+
+      expect(res).toEqual({ createdCount: 0 });
+      expect(inserted).toHaveLength(0);
+      expect(published).toHaveLength(0);
+    });
+  });
 });

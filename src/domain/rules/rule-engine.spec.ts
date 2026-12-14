@@ -517,4 +517,103 @@ describe('rule-engine', () => {
       }),
     );
   });
+
+  it('extracts exportId, type, format, fileName/errorCode params and export link for export events', () => {
+    const exportTemplates = parseTemplates({
+      'export.completed': {
+        title: 'Export ready',
+        body: 'File {{fileName}} ({{rowCount}} rows)',
+      },
+      'export.failed': {
+        title: 'Export failed',
+        body: 'Failed {{type}} ({{format}}): {{errorCode}}',
+      },
+    });
+    const exportRules = parseRules(
+      [
+        {
+          event: 'export.completed',
+          version: 1,
+          recipients: [{ fromField: 'data.requestedBy' }],
+          excludeActor: false,
+          template: 'export.completed',
+          params: {
+            exportId: 'data.exportId',
+            type: 'data.type',
+            format: 'data.format',
+            rowCount: 'data.rowCount',
+            fileName: 'data.fileName',
+          },
+          link: { type: 'export', id: 'data.exportId' },
+        },
+        {
+          event: 'export.failed',
+          version: 1,
+          recipients: [{ fromField: 'data.requestedBy' }],
+          excludeActor: false,
+          template: 'export.failed',
+          params: {
+            exportId: 'data.exportId',
+            type: 'data.type',
+            format: 'data.format',
+            errorCode: 'data.errorCode',
+          },
+          link: { type: 'export', id: 'data.exportId' },
+        },
+      ],
+      exportTemplates,
+    );
+
+    const completedEnv: RuleEvaluationEnvelope = {
+      type: 'export',
+      action: 'completed',
+      version: 1,
+      actor: { type: 'user', id: 'dx-user-1' },
+      data: {
+        exportId: 'dx-export-1',
+        type: 'project-tasks',
+        format: 'xlsx',
+        rowCount: 12,
+        fileName: 'dx-project-tasks-20261214-1200.xlsx',
+        requestedBy: 'dx-user-1',
+      },
+    };
+    const [completedRule] = matchRules(exportRules, completedEnv);
+    expect(completedRule).toBeDefined();
+    const completedPlan = extractRuleExecutionPlan(completedRule, completedEnv);
+    expect(completedPlan.explicitUserIds).toEqual(['dx-user-1']);
+    expect(completedPlan.link).toEqual({ type: 'export', id: 'dx-export-1' });
+    expect(completedPlan.params).toEqual({
+      exportId: 'dx-export-1',
+      type: 'project-tasks',
+      format: 'xlsx',
+      rowCount: 12,
+      fileName: 'dx-project-tasks-20261214-1200.xlsx',
+    });
+
+    const failedEnv: RuleEvaluationEnvelope = {
+      type: 'export',
+      action: 'failed',
+      version: 1,
+      actor: { type: 'user', id: 'dx-user-1' },
+      data: {
+        exportId: 'dx-export-2',
+        type: 'projects',
+        format: 'csv',
+        errorCode: 'EXPORT_TOO_LARGE',
+        requestedBy: 'dx-user-1',
+      },
+    };
+    const [failedRule] = matchRules(exportRules, failedEnv);
+    expect(failedRule).toBeDefined();
+    const failedPlan = extractRuleExecutionPlan(failedRule, failedEnv);
+    expect(failedPlan.explicitUserIds).toEqual(['dx-user-1']);
+    expect(failedPlan.link).toEqual({ type: 'export', id: 'dx-export-2' });
+    expect(failedPlan.params).toEqual({
+      exportId: 'dx-export-2',
+      type: 'projects',
+      format: 'csv',
+      errorCode: 'EXPORT_TOO_LARGE',
+    });
+  });
 });

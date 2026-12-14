@@ -424,5 +424,122 @@ describe('template-engine', () => {
     ])('rejects invalid format config (%s)', (_label, raw) => {
       expect(() => parseTemplates(raw)).toThrow(NotificationConfigError);
     });
+
+    it('renders export.completed plural rowCount and export.failed errorCode selectors in vi/en', () => {
+      const viRegistry = parseTemplates({
+        'export.completed': {
+          title: 'Xuất dữ liệu hoàn tất',
+          body: 'Tệp {{fileName}} ({{rowCount}} dòng) đã sẵn sàng để tải xuống',
+        },
+        'export.failed': {
+          title: 'Xuất dữ liệu thất bại',
+          body: 'Không thể xuất dữ liệu {{type}} ({{format}}): {{errorCode}}',
+          select: {
+            errorCode: {
+              field: 'data.errorCode',
+              values: {
+                FORBIDDEN: 'Bạn không có quyền xuất dữ liệu này.',
+                EXPORT_TOO_LARGE: 'Dữ liệu xuất vượt quá giới hạn dung lượng hoặc số dòng.',
+              },
+            },
+          },
+        },
+      });
+      const enRegistry = parseTemplates({
+        'export.completed': {
+          title: 'Export ready',
+          body: 'File {{fileName}} ({{rowCount}}) is ready to download',
+          format: {
+            rowCount: {
+              type: 'plural',
+              locale: 'en',
+              one: '{{value}} row',
+              other: '{{value}} rows',
+            },
+          },
+        },
+        'export.failed': {
+          title: 'Export failed',
+          body: 'Could not export {{type}} ({{format}}): {{errorCode}}',
+          select: {
+            errorCode: {
+              field: 'data.errorCode',
+              values: {
+                FORBIDDEN: 'You do not have permission to export this data.',
+                EXPORT_TOO_LARGE: 'The export exceeds the maximum size or row limit.',
+              },
+            },
+          },
+        },
+      });
+
+      expect(
+        renderTemplate(
+          viRegistry,
+          'export.completed',
+          { fileName: 'dx-projects.csv', rowCount: 42 },
+          undefined,
+          'vi',
+        ),
+      ).toEqual({
+        title: 'Xuất dữ liệu hoàn tất',
+        body: 'Tệp dx-projects.csv (42 dòng) đã sẵn sàng để tải xuống',
+      });
+      expect(
+        renderTemplate(
+          enRegistry,
+          'export.completed',
+          { fileName: 'dx-projects.csv', rowCount: 0 },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('File dx-projects.csv (0 rows) is ready to download');
+      expect(
+        renderTemplate(
+          enRegistry,
+          'export.completed',
+          { fileName: 'dx-projects.csv', rowCount: 1 },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('File dx-projects.csv (1 row) is ready to download');
+      expect(
+        renderTemplate(
+          enRegistry,
+          'export.completed',
+          { fileName: 'dx-projects.csv', rowCount: 42 },
+          undefined,
+          'en',
+        ).body,
+      ).toBe('File dx-projects.csv (42 rows) is ready to download');
+
+      expect(
+        renderTemplate(
+          viRegistry,
+          'export.failed',
+          { type: 'projects', format: 'csv', errorCode: 'EXPORT_TOO_LARGE' },
+          { data: { errorCode: 'EXPORT_TOO_LARGE' } },
+          'vi',
+        ).body,
+      ).toBe('Không thể xuất dữ liệu projects (csv): Dữ liệu xuất vượt quá giới hạn dung lượng hoặc số dòng.');
+      expect(
+        renderTemplate(
+          enRegistry,
+          'export.failed',
+          { type: 'projects', format: 'csv', errorCode: 'FORBIDDEN' },
+          { data: { errorCode: 'FORBIDDEN' } },
+          'en',
+        ).body,
+      ).toBe('Could not export projects (csv): You do not have permission to export this data.');
+      expect(
+        renderTemplate(
+          enRegistry,
+          'export.failed',
+          { type: 'projects', format: 'csv', errorCode: 'CUSTOM_UNKNOWN' },
+          { data: { errorCode: 'CUSTOM_UNKNOWN' } },
+          'en',
+        ).body,
+      ).toBe('Could not export projects (csv): CUSTOM_UNKNOWN');
+    });
   });
 });
