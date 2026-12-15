@@ -6,5 +6,9 @@
   "request.pending": {
     "title": "Action required",
     "body": "Pending request: {{subjectLabel}}"
+  },
+  "task.comment_added": {
+    "title": "New task comment",
+    "body": "New comment on \"{{taskTitle}}\" in {{projectName}}: {{excerpt}}"
   }
 }
